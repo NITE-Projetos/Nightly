@@ -188,8 +188,10 @@ pub async fn oidc_login(State(state): State<AppState>) -> Result<Redirect, ApiEr
 
 #[derive(Debug, Deserialize)]
 pub struct OidcCallbackQuery {
-    pub code: String,
-    pub state: String,
+    pub code: Option<String>,
+    pub state: Option<String>,
+    pub error: Option<String>,
+    pub error_description: Option<String>,
 }
 
 pub async fn oidc_callback(
@@ -197,10 +199,29 @@ pub async fn oidc_callback(
     Query(query): Query<OidcCallbackQuery>,
     jar: CookieJar,
 ) -> Result<(CookieJar, Redirect), ApiError> {
-    let saved = consume_oidc_state(&state.pool, &query.state).await?;
+    if let Some(err) = query.error {
+        let desc = query
+            .error_description
+            .as_deref()
+            .map(nightly_observability::redact_secrets)
+            .unwrap_or_default();
+        return Err(DomainError::Unauthorized(format!(
+            "Entra ID retornou erro OAuth ({err}): {desc}"
+        ))
+        .into());
+    }
+
+    let (Some(code), Some(oauth_state)) = (query.code, query.state) else {
+        return Err(DomainError::Unauthorized(
+            "callback OIDC sem parâmetros code/state obrigatórios".to_string(),
+        )
+        .into());
+    };
+
+    let saved = consume_oidc_state(&state.pool, &oauth_state).await?;
     let claims = crate::oidc::exchange_code_and_verify(
         &state.config.entra,
-        &query.code,
+        &code,
         &saved.pkce_verifier,
         &saved.nonce,
     )

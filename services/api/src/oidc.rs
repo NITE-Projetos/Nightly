@@ -92,14 +92,23 @@ pub async fn exchange_code_and_verify(
         form.push(("client_secret", secret.expose_secret().to_string()));
     }
 
-    let token_resp = http
+    let resp = http
         .post(&token_url)
         .form(&form)
         .send()
         .await
-        .context("failed calling Entra ID token endpoint")?
-        .error_for_status()
-        .context("Entra ID token exchange rejected")?
+        .context("failed calling Entra ID token endpoint")?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        let safe_body = nightly_observability::redact_secrets(&body);
+        return Err(anyhow!(
+            "Entra ID token exchange rejected (HTTP {status}): {safe_body}"
+        ));
+    }
+
+    let token_resp = resp
         .json::<TokenEndpointResponse>()
         .await
         .context("invalid Entra ID token response")?;
