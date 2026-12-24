@@ -6,10 +6,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   Bot,
+  Boxes,
   FolderKanban,
   Gauge,
   LogOut,
   Server,
+  ShieldAlert,
   ShieldCheck,
 } from "lucide-react";
 import { useEffect } from "react";
@@ -18,6 +20,8 @@ import { api, ApiClientError } from "@/lib/api-client";
 const NAV_ITEMS = [
   { href: "/", label: "Cluster", icon: Server },
   { href: "/projects", label: "Projetos", icon: FolderKanban },
+  { href: "/resources", label: "Recursos", icon: Boxes },
+  { href: "/approvals", label: "Aprovações", icon: ShieldAlert },
   { href: "/quotas", label: "Cotas", icon: Gauge },
   { href: "/ai", label: "IA Operacional", icon: Bot },
   { href: "/audit", label: "Tarefas & Auditoria", icon: Activity },
@@ -33,6 +37,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     queryFn: api.me,
     retry: false,
   });
+
+  const approvalsQuery = useQuery({
+    queryKey: ["approvals"],
+    queryFn: api.listApprovals,
+    enabled: Boolean(meQuery.data),
+    refetchInterval: 10_000,
+  });
+
+  const pendingCount = (approvalsQuery.data ?? []).filter((a) => a.status === "pending").length;
 
   useEffect(() => {
     if (meQuery.error instanceof ApiClientError && meQuery.error.status === 401) {
@@ -101,7 +114,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     active ? "text-[var(--nite-brand-accent)]" : "text-[var(--nite-icon-muted)]"
                   }`}
                 />
-                <span>{label}</span>
+                <span className="flex-1">{label}</span>
+                {href === "/approvals" && pendingCount > 0 && (
+                  <span className="rounded bg-[var(--nite-status-warning)]/20 px-1.5 py-0.5 font-mono text-[10px] text-[var(--nite-status-warning)]">
+                    {pendingCount}
+                  </span>
+                )}
               </Link>
             );
           })}

@@ -1,0 +1,312 @@
+use nightly_domain::{ApprovalRecord, DomainError, TaskRecord};
+use nightly_observability::redact_secrets;
+use sqlx::{PgPool, Row, postgres::PgRow};
+use uuid::Uuid;
+
+use crate::db::tasks::{insert_task_in_tx, map_task_row};
+use crate::error::InfraError;
+
+pub fn map_approval_row(row: PgRow) -> ApprovalRecord {
+    ApprovalRecord {
+        id: row.get("id"),
+        tenant_id: row.get("tenant_id"),
+        project_id: row.get("project_id"),
+        resource_id: row.get("resource_id"),
+        reservation_id: row.get("reservation_id"),
+        requested_by_actor: row.get("requested_by_actor"),
+        action_name: row.get("action_name"),
+        risk_level: row.get("risk_level"),
+        summary: row.get("summary"),
+        normalized_params: row.get("normalized_params"),
+        plan_output: row.get("plan_output"),
+        decision_note: row.get("decision_note"),
+        status: row.get("status"),
+        decided_by: row.get("decided_by"),
+        expires_at: row.get("expires_at"),
+        decided_at: row.get("decided_at"),
+        created_at: row.get("created_at"),
+    }
+}
+
+pub async fn list_approvals(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    status_filter: Option<&str>,
+) -> Result<Vec<ApprovalRecord>, InfraError> {
+    let rows = if let Some(st) = status_filter {
+        sqlx::query(
+            r#"
+            SELECT * FROM approvals
+            WHERE tenant_id = $1 AND status = $2
+            ORDER BY created_at DESC
+            LIMIT 100
+            "#,
+        )
+        .bind(tenant_id)
+        .bind(st)
+        .fetch_all(pool)
+        .await?
+    } else {
+        sqlx::query(
+            r#"
+            SELECT * FROM approvals
+            WHERE tenant_id = $1
+            ORDER BY
+                CASE WHEN status = 'pending' THEN 0 ELSE 1 END,
+                created_at DESC
+            LIMIT 100
+            "#,
+        )
+        .bind(tenant_id)
+        .fetch_all(pool)
+        .await?
+    };
+
+    Ok(rows.into_iter().map(map_approval_row).collect())
+}
+
+pub async fn get_approval(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    approval_id: Uuid,
+) -> Result<Option<ApprovalRecord>, InfraError> {
+    let row = sqlx::query("SELECT * FROM approvals WHERE tenant_id = $1 AND id = $2")
+        .bind(tenant_id)
+        .bind(approval_id)
+        .fetch_optional(pool)
+        .await?;
+    Ok(row.map(map_approval_row))
+}
+
+pub async fn save_approval_plan_output(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    approval_id: Uuid,
+    plan_output: &str,
+) -> Result<(), InfraError> {
+    sqlx::query(
+        r#"
+        UPDATE approvals
+        SET plan_output = $3
+        WHERE id = $1 AND tenant_id = $2
+        "#,
+    )
+    .bind(approval_id)
+    .bind(tenant_id)
+    .bind(redact_secrets(plan_output))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn create_plan_task(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    approval_id: Uuid,
+    requested_by: Uuid,
+) -> Result<TaskRecord, InfraError> {
+    let mut tx = pool.begin().await?;
+    let approval = sqlx::query(
+        "SELECT project_id, status FROM approvals WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
+    )
+    .bind(approval_id)
+    .bind(tenant_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| DomainError::NotFound("aprovação não encontrada".to_string()))?;
+
+    let status: String = approval.get("status");
+    if status != "pending" {
+        return Err(DomainError::Conflict(format!(
+            "apenas aprovações pendentes podem gerar plan (status atual: {status})"
+        ))
+        .into());
+    }
+    let project_id: Option<Uuid> = approval.get("project_id");
+    let key = format!("approval-plan-{approval_id}-{}", Uuid::new_v4());
+    let row = insert_task_in_tx(
+        &mut tx,
+        tenant_id,
+        project_id,
+        Some(requested_by),
+        "generate_approval_plan",
+        &key,
+        &serde_json::json!({ "approval_id": approval_id }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(map_task_row(row))
+}
+
+pub async fn approve_approval_and_create_task(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    approval_id: Uuid,
+    decided_by: Uuid,
+    decision_note: Option<&str>,
+) -> Result<(ApprovalRecord, TaskRecord), InfraError> {
+    let mut tx = pool.begin().await?;
+
+    let row = sqlx::query(
+        r#"
+        SELECT * FROM approvals
+        WHERE id = $1 AND tenant_id = $2
+        FOR UPDATE
+        "#,
+    )
+    .bind(approval_id)
+    .bind(tenant_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| DomainError::NotFound("aprovação não encontrada".to_string()))?;
+
+    let current = map_approval_row(row);
+    if current.status != "pending" {
+        return Err(DomainError::Conflict(format!(
+            "aprovação já está em estado '{}'",
+            current.status
+        ))
+        .into());
+    }
+    if current.expires_at < chrono::Utc::now() {
+        sqlx::query("UPDATE approvals SET status = 'expired' WHERE id = $1")
+            .bind(approval_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        return Err(DomainError::Conflict("aprovação expirada".to_string()).into());
+    }
+
+    let updated_row = sqlx::query(
+        r#"
+        UPDATE approvals
+        SET status = 'approved',
+            decided_by = $3,
+            decision_note = $4,
+            decided_at = NOW()
+        WHERE id = $1 AND tenant_id = $2
+        RETURNING *
+        "#,
+    )
+    .bind(approval_id)
+    .bind(tenant_id)
+    .bind(decided_by)
+    .bind(decision_note)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    let key = format!("approval-exec-{approval_id}");
+    let task_row = insert_task_in_tx(
+        &mut tx,
+        tenant_id,
+        current.project_id,
+        Some(decided_by),
+        "execute_approved_action",
+        &key,
+        &serde_json::json!({
+            "approval_id": approval_id,
+            "action_name": current.action_name,
+            "resource_id": current.resource_id,
+        }),
+    )
+    .await?;
+
+    tx.commit().await?;
+    Ok((map_approval_row(updated_row), map_task_row(task_row)))
+}
+
+pub async fn reject_approval(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    approval_id: Uuid,
+    decided_by: Uuid,
+    decision_note: Option<&str>,
+) -> Result<ApprovalRecord, InfraError> {
+    let mut tx = pool.begin().await?;
+
+    let row = sqlx::query("SELECT * FROM approvals WHERE id = $1 AND tenant_id = $2 FOR UPDATE")
+        .bind(approval_id)
+        .bind(tenant_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("aprovação não encontrada".to_string()))?;
+
+    let current = map_approval_row(row);
+    if current.status != "pending" {
+        return Err(DomainError::Conflict(format!(
+            "aprovação já está em estado '{}'",
+            current.status
+        ))
+        .into());
+    }
+
+    let updated_row = sqlx::query(
+        r#"
+        UPDATE approvals
+        SET status = 'rejected',
+            decided_by = $3,
+            decision_note = $4,
+            decided_at = NOW()
+        WHERE id = $1 AND tenant_id = $2
+        RETURNING *
+        "#,
+    )
+    .bind(approval_id)
+    .bind(tenant_id)
+    .bind(decided_by)
+    .bind(decision_note)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    if let Some(reservation_id) = current.reservation_id {
+        sqlx::query(
+            "UPDATE quota_reservations SET status = 'released', updated_at = NOW() WHERE id = $1 AND tenant_id = $2 AND status = 'active'",
+        )
+        .bind(reservation_id)
+        .bind(tenant_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    if matches!(current.action_name.as_str(), "create_lxc" | "create_vm")
+        && let Some(resource_id) = current.resource_id
+    {
+        let res_row = sqlx::query(
+            "SELECT vmid, observed_state FROM resources WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
+        )
+        .bind(resource_id)
+        .bind(tenant_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        if let Some(r) = res_row {
+            let observed: String = r.get("observed_state");
+            if observed == "pending_approval" {
+                let vmid: Option<i32> = r.get("vmid");
+                sqlx::query(
+                    "UPDATE resources SET desired_state = 'cancelled', observed_state = 'cancelled', updated_at = NOW() WHERE id = $1 AND tenant_id = $2",
+                )
+                .bind(resource_id)
+                .bind(tenant_id)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query(
+                    "DELETE FROM resource_allocations WHERE resource_id = $1 AND tenant_id = $2",
+                )
+                .bind(resource_id)
+                .bind(tenant_id)
+                .execute(&mut *tx)
+                .await?;
+                if let Some(id) = vmid {
+                    sqlx::query("UPDATE vmid_allocations SET status = 'released' WHERE vmid = $1")
+                        .bind(id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+            }
+        }
+    }
+
+    tx.commit().await?;
+    Ok(map_approval_row(updated_row))
+}

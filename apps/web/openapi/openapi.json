@@ -116,6 +116,142 @@
         }
       }
     },
+    "/api/v1/approvals": {
+      "get": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "approvals_list",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ApprovalDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/approvals/{approval_id}/approve": {
+      "post": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "approvals_approve",
+        "parameters": [
+          {
+            "name": "approval_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApprovalDecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApproveExecutionResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/approvals/{approval_id}/plan": {
+      "post": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "approvals_plan",
+        "parameters": [
+          {
+            "name": "approval_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/approvals/{approval_id}/reject": {
+      "post": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "approvals_reject",
+        "parameters": [
+          {
+            "name": "approval_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApprovalDecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/audit": {
       "get": {
         "tags": [
@@ -208,6 +344,26 @@
         "responses": {
           "204": {
             "description": ""
+          }
+        }
+      }
+    },
+    "/api/v1/cluster/catalog": {
+      "get": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "cluster_catalog",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClusterCatalogDto"
+                }
+              }
+            }
           }
         }
       }
@@ -446,6 +602,109 @@
         }
       }
     },
+    "/api/v1/projects/{project_id}/resources": {
+      "get": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "project_resources_list",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ManagedResourceDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "project_resources_propose",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateResourceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProposeResourceResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/provisioning/status": {
+      "get": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "provisioning_status",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProvisioningStatusDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/quotas": {
       "get": {
         "tags": [
@@ -459,6 +718,70 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/QuotaSummaryDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/resources": {
+      "get": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "resources_list",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ManagedResourceDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/resources/{resource_id}/actions": {
+      "post": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "resource_action_propose",
+        "parameters": [
+          {
+            "name": "resource_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResourceActionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalDto"
                 }
               }
             }
@@ -670,6 +993,125 @@
           }
         }
       },
+      "ApprovalDecisionRequest": {
+        "type": "object",
+        "properties": {
+          "note": {
+            "type": "string"
+          }
+        }
+      },
+      "ApprovalDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "tenant_id",
+          "requested_by_actor",
+          "action_name",
+          "risk_level",
+          "summary",
+          "normalized_params",
+          "status",
+          "expires_at",
+          "created_at"
+        ],
+        "properties": {
+          "action_name": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "decided_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "decided_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "decision_note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "normalized_params": {},
+          "plan_output": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "requested_by_actor": {
+            "type": "string"
+          },
+          "reservation_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "resource_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "risk_level": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "tenant_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "ApproveExecutionResponse": {
+        "type": "object",
+        "required": [
+          "approval",
+          "task"
+        ],
+        "properties": {
+          "approval": {
+            "$ref": "#/components/schemas/ApprovalDto"
+          },
+          "task": {
+            "$ref": "#/components/schemas/TaskDto"
+          }
+        }
+      },
       "AuditEventDto": {
         "type": "object",
         "required": [
@@ -758,6 +1200,52 @@
           },
           "platform_name": {
             "type": "string"
+          }
+        }
+      },
+      "ClusterCatalogDto": {
+        "type": "object",
+        "required": [
+          "templates",
+          "bridges",
+          "storage_pools",
+          "nodes",
+          "collected_at"
+        ],
+        "properties": {
+          "bridges": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProxmoxNetworkBridgeDto"
+            }
+          },
+          "collected_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProxmoxNodeDto"
+            }
+          },
+          "storage_pools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "templates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProxmoxTemplateDto"
+            }
           }
         }
       },
@@ -857,6 +1345,68 @@
           }
         }
       },
+      "CreateResourceRequest": {
+        "type": "object",
+        "required": [
+          "resource_type",
+          "hostname",
+          "node",
+          "template",
+          "cpu_cores",
+          "memory_mib",
+          "storage_gib"
+        ],
+        "properties": {
+          "bridge": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cpu_cores": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "ipv4_cidr": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "memory_mib": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "node": {
+            "type": "string"
+          },
+          "os_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resource_type": {
+            "type": "string"
+          },
+          "storage_gib": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "storage_pool": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "template": {
+            "type": "string"
+          }
+        }
+      },
       "DevLoginRequest": {
         "type": "object",
         "properties": {
@@ -920,6 +1470,122 @@
           "timestamp": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "ManagedResourceDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "tenant_id",
+          "project_id",
+          "name",
+          "resource_type",
+          "template",
+          "os_type",
+          "storage_pool",
+          "bridge",
+          "cpu_cores",
+          "memory_mib",
+          "storage_gib",
+          "desired_state",
+          "observed_state",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "bridge": {
+            "type": "string"
+          },
+          "cpu_cores": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "desired_state": {
+            "type": "string"
+          },
+          "domain": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "ipv4_address": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "memory_mib": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "node": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "observed_state": {
+            "type": "string"
+          },
+          "os_type": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "resource_type": {
+            "type": "string"
+          },
+          "storage_gib": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "storage_pool": {
+            "type": "string"
+          },
+          "template": {
+            "type": "string"
+          },
+          "tenant_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "tofu_state_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "vmid": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
           }
         }
       },
@@ -1007,6 +1673,50 @@
           }
         }
       },
+      "ProposeResourceResponse": {
+        "type": "object",
+        "required": [
+          "resource",
+          "approval"
+        ],
+        "properties": {
+          "approval": {
+            "$ref": "#/components/schemas/ApprovalDto"
+          },
+          "resource": {
+            "$ref": "#/components/schemas/ManagedResourceDto"
+          }
+        }
+      },
+      "ProvisioningStatusDto": {
+        "type": "object",
+        "required": [
+          "provision_token_configured",
+          "tofu_available",
+          "state_backend",
+          "pg_schema"
+        ],
+        "properties": {
+          "pg_schema": {
+            "type": "string"
+          },
+          "provision_token_configured": {
+            "type": "boolean"
+          },
+          "provision_token_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state_backend": {
+            "type": "string"
+          },
+          "tofu_available": {
+            "type": "boolean"
+          }
+        }
+      },
       "ProxmoxGuestDto": {
         "type": "object",
         "required": [
@@ -1074,6 +1784,37 @@
           "vmid": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "ProxmoxNetworkBridgeDto": {
+        "type": "object",
+        "required": [
+          "iface",
+          "node",
+          "active"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "cidr": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "gateway": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "iface": {
+            "type": "string"
+          },
+          "node": {
+            "type": "string"
           }
         }
       },
@@ -1173,6 +1914,40 @@
               "null"
             ],
             "format": "int64"
+          }
+        }
+      },
+      "ProxmoxTemplateDto": {
+        "type": "object",
+        "required": [
+          "volid",
+          "node",
+          "content_type",
+          "format",
+          "inferred_os_type"
+        ],
+        "properties": {
+          "content_type": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          },
+          "inferred_os_type": {
+            "type": "string"
+          },
+          "node": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "volid": {
+            "type": "string"
           }
         }
       },
@@ -1339,6 +2114,38 @@
           },
           "task": {
             "$ref": "#/components/schemas/TaskDto"
+          }
+        }
+      },
+      "ResourceActionRequest": {
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "cpu_cores": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "memory_mib": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "storage_gib": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
           }
         }
       },

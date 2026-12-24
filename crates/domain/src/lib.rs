@@ -49,7 +49,10 @@ pub enum Permission {
     AiChat,
     AiToolRead,
     ResourceCreate,
+    ResourceOperate,
     ResourceDestroy,
+    ApprovalRead,
+    ApprovalDecide,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -313,6 +316,82 @@ pub struct ClusterOverview {
     pub storages: Vec<ProxmoxStorageSummary>,
     pub guests: Vec<ProxmoxGuestSummary>,
     pub collected_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProxmoxTemplateItem {
+    pub volid: String,
+    pub node: String,
+    pub content_type: String,
+    pub format: String,
+    pub size_bytes: Option<i64>,
+    pub inferred_os_type: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProxmoxNetworkBridge {
+    pub iface: String,
+    pub node: String,
+    pub active: bool,
+    pub cidr: Option<String>,
+    pub gateway: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClusterCatalog {
+    pub templates: Vec<ProxmoxTemplateItem>,
+    pub bridges: Vec<ProxmoxNetworkBridge>,
+    pub storage_pools: Vec<String>,
+    pub nodes: Vec<ProxmoxNodeSummary>,
+    pub message: Option<String>,
+    pub collected_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ManagedResource {
+    pub id: Uuid,
+    pub tenant_id: Uuid,
+    pub project_id: Uuid,
+    pub name: String,
+    pub resource_type: String,
+    pub vmid: Option<i32>,
+    pub node: Option<String>,
+    pub template: String,
+    pub os_type: String,
+    pub storage_pool: String,
+    pub bridge: String,
+    pub cpu_cores: i32,
+    pub memory_mib: i64,
+    pub storage_gib: i64,
+    pub desired_state: String,
+    pub observed_state: String,
+    pub tofu_state_key: Option<String>,
+    pub ipv4_address: Option<String>,
+    pub domain: Option<String>,
+    pub last_error: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApprovalRecord {
+    pub id: Uuid,
+    pub tenant_id: Uuid,
+    pub project_id: Option<Uuid>,
+    pub resource_id: Option<Uuid>,
+    pub reservation_id: Option<Uuid>,
+    pub requested_by_actor: String,
+    pub action_name: String,
+    pub risk_level: String,
+    pub summary: String,
+    pub normalized_params: serde_json::Value,
+    pub plan_output: Option<String>,
+    pub decision_note: Option<String>,
+    pub status: String,
+    pub decided_by: Option<Uuid>,
+    pub expires_at: DateTime<Utc>,
+    pub decided_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, thiserror::Error)]

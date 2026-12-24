@@ -19,6 +19,14 @@ export type AiProviderStatusDto = components["schemas"]["AiProviderStatusDto"];
 export type AiChatRequest = components["schemas"]["AiChatRequest"];
 export type AiChatResponse = components["schemas"]["AiChatResponse"];
 export type AiConversationDto = components["schemas"]["AiConversationDto"];
+export type ClusterCatalogDto = components["schemas"]["ClusterCatalogDto"];
+export type ProvisioningStatusDto = components["schemas"]["ProvisioningStatusDto"];
+export type ManagedResourceDto = components["schemas"]["ManagedResourceDto"];
+export type CreateResourceRequest = components["schemas"]["CreateResourceRequest"];
+export type ResourceActionRequest = components["schemas"]["ResourceActionRequest"];
+export type ApprovalDto = components["schemas"]["ApprovalDto"];
+export type ProposeResourceResponse = components["schemas"]["ProposeResourceResponse"];
+export type ApproveExecutionResponse = components["schemas"]["ApproveExecutionResponse"];
 
 export class ApiClientError extends Error {
   constructor(
@@ -91,7 +99,33 @@ export const api = {
     setCsrfToken(null);
   },
   clusterOverview: () => request<ClusterOverviewDto>("/api/v1/cluster/overview"),
+  clusterCatalog: () => request<ClusterCatalogDto>("/api/v1/cluster/catalog"),
+  provisioningStatus: () => request<ProvisioningStatusDto>("/api/v1/provisioning/status"),
   syncCluster: () => request<TaskDto>("/api/v1/cluster/sync", { method: "POST" }),
+  listResources: () => request<ManagedResourceDto[]>("/api/v1/resources"),
+  proposeResource: (projectId: string, body: CreateResourceRequest) =>
+    request<ProposeResourceResponse>(`/api/v1/projects/${projectId}/resources`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  proposeResourceAction: (resourceId: string, body: ResourceActionRequest) =>
+    request<ApprovalDto>(`/api/v1/resources/${resourceId}/actions`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  listApprovals: () => request<ApprovalDto[]>("/api/v1/approvals"),
+  planApproval: (approvalId: string) =>
+    request<TaskDto>(`/api/v1/approvals/${approvalId}/plan`, { method: "POST" }),
+  approveApproval: (approvalId: string, note = "") =>
+    request<ApproveExecutionResponse>(`/api/v1/approvals/${approvalId}/approve`, {
+      method: "POST",
+      body: JSON.stringify({ note }),
+    }),
+  rejectApproval: (approvalId: string, note = "") =>
+    request<ApprovalDto>(`/api/v1/approvals/${approvalId}/reject`, {
+      method: "POST",
+      body: JSON.stringify({ note }),
+    }),
   listProjects: () => request<ProjectDto[]>("/api/v1/projects"),
   createProject: (body: CreateProjectRequest) =>
     request<ProjectDto>("/api/v1/projects", {

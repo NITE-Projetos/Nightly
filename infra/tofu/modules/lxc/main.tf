@@ -1,0 +1,46 @@
+# Nightly approved LXC module — unprivileged enforced unconditionally.
+resource "proxmox_virtual_environment_container" "this" {
+  node_name     = var.node_name
+  vm_id         = var.vmid
+  description   = var.description
+  unprivileged  = true
+  start_on_boot = true
+  started       = var.started
+  tags          = ["nightly", "managed"]
+
+  cpu {
+    cores = var.cpu_cores
+  }
+
+  memory {
+    dedicated = var.memory_mib
+    swap      = 512
+  }
+
+  disk {
+    datastore_id = var.datastore_id
+    size         = var.storage_gib
+  }
+
+  operating_system {
+    template_file_id = var.template_volid
+    type             = var.os_type
+  }
+
+  network_interface {
+    name     = "eth0"
+    bridge   = var.bridge
+    firewall = true
+  }
+
+  initialization {
+    hostname = var.hostname
+
+    ip_config {
+      ipv4 {
+        address = var.ipv4_cidr
+        gateway = var.gateway != "" ? var.gateway : null
+      }
+    }
+  }
+}

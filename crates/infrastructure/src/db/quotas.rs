@@ -42,7 +42,7 @@ pub async fn get_tenant_quota_summary(
     Ok(summary)
 }
 
-async fn get_tenant_quota_summary_in_tx(
+pub(crate) async fn get_tenant_quota_summary_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     tenant_id: Uuid,
     user_id: Option<Uuid>,

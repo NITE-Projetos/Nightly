@@ -13,7 +13,7 @@ use axum::{
 use nightly_ai::AiOrchestrator;
 use nightly_api_contract::*;
 use nightly_application::{AppConfig, AppState};
-use nightly_infrastructure::{ProxmoxReadOnlyClient, db};
+use nightly_infrastructure::{OpenTofuRunner, ProxmoxProvisionClient, ProxmoxReadOnlyClient, db};
 use nightly_observability::{init_metrics, init_tracing};
 use nightly_queue::ApalisPostgresQueue;
 use tokio::net::TcpListener;
@@ -36,7 +36,17 @@ use utoipa::OpenApi;
         routes::logout,
         routes::me,
         routes::cluster_overview,
+        routes::cluster_catalog,
         routes::cluster_sync,
+        routes::provisioning_status,
+        routes::resources_list,
+        routes::project_resources_list,
+        routes::project_resources_propose,
+        routes::resource_action_propose,
+        routes::approvals_list,
+        routes::approvals_plan,
+        routes::approvals_approve,
+        routes::approvals_reject,
         routes::projects_list,
         routes::projects_create,
         routes::projects_get,
@@ -71,6 +81,17 @@ use utoipa::OpenApi;
         ProxmoxGuestDto,
         ProxmoxStorageDto,
         ClusterOverviewDto,
+        ProxmoxTemplateDto,
+        ProxmoxNetworkBridgeDto,
+        ClusterCatalogDto,
+        ProvisioningStatusDto,
+        ManagedResourceDto,
+        CreateResourceRequest,
+        ResourceActionRequest,
+        ApprovalDto,
+        ProposeResourceResponse,
+        ApprovalDecisionRequest,
+        ApproveExecutionResponse,
         AiProviderStatusDto,
         AiToolCallDto,
         AiChatRequest,
@@ -112,16 +133,21 @@ async fn main() -> Result<()> {
     ApalisPostgresQueue::setup(&pool).await?;
 
     let proxmox = ProxmoxReadOnlyClient::new(config.proxmox.clone())?;
+    let proxmox_provision = ProxmoxProvisionClient::new(config.proxmox_provision.clone())?;
+    let tofu = OpenTofuRunner::new(config.tofu.clone());
     let queue = ApalisPostgresQueue::new(&pool);
-    let ai = AiOrchestrator::from_config(config.ai.clone());
+    let ai = AiOrchestrator::from_config(config.ai.clone(), config.app_env.clone());
 
     tracing::info!(
         bind = %config.api_bind,
         env = %config.app_env,
         dev_login = config.is_dev_login_enabled(),
         oidc_configured = config.entra.is_configured(),
-        proxmox_token_configured = config.proxmox.is_token_configured(),
-        "Starting Nightly API server (Delivery 1 — Proxmox strictly Read-Only)"
+        proxmox_ro_configured = config.proxmox.is_token_configured(),
+        proxmox_provision_configured = config.proxmox_provision.is_configured(),
+        tofu_available = tofu.is_bin_available(),
+        tofu_backend = %config.tofu.state_backend,
+        "Starting Nightly API server (Delivery 2 — Provisioning gated by Human Approvals)"
     );
 
     let state = AppState {
@@ -129,6 +155,8 @@ async fn main() -> Result<()> {
         pool,
         default_tenant_id,
         proxmox,
+        proxmox_provision,
+        tofu,
         queue,
         ai,
     };
@@ -170,12 +198,39 @@ async fn main() -> Result<()> {
         .route("/api/v1/auth/logout", post(routes::logout))
         .route("/api/v1/me", get(routes::me))
         .route("/api/v1/cluster/overview", get(routes::cluster_overview))
+        .route("/api/v1/cluster/catalog", get(routes::cluster_catalog))
         .route("/api/v1/cluster/sync", post(routes::cluster_sync))
+        .route(
+            "/api/v1/provisioning/status",
+            get(routes::provisioning_status),
+        )
+        .route("/api/v1/resources", get(routes::resources_list))
+        .route(
+            "/api/v1/resources/{resource_id}/actions",
+            post(routes::resource_action_propose),
+        )
+        .route("/api/v1/approvals", get(routes::approvals_list))
+        .route(
+            "/api/v1/approvals/{approval_id}/plan",
+            post(routes::approvals_plan),
+        )
+        .route(
+            "/api/v1/approvals/{approval_id}/approve",
+            post(routes::approvals_approve),
+        )
+        .route(
+            "/api/v1/approvals/{approval_id}/reject",
+            post(routes::approvals_reject),
+        )
         .route(
             "/api/v1/projects",
             get(routes::projects_list).post(routes::projects_create),
         )
         .route("/api/v1/projects/{project_id}", get(routes::projects_get))
+        .route(
+            "/api/v1/projects/{project_id}/resources",
+            get(routes::project_resources_list).post(routes::project_resources_propose),
+        )
         .route("/api/v1/quotas", get(routes::quotas_get))
         .route("/api/v1/admin/quotas", put(routes::admin_quotas_update))
         .route(

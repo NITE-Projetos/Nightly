@@ -6,6 +6,9 @@ Set-Location $RepoRoot
 Write-Host "[dev] Ensuring PostgreSQL database is ready..."
 & pwsh -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "dev-db.ps1")
 
+Write-Host "[dev] Ensuring OpenTofu binary and Delivery 2 env keys are ready..."
+& pwsh -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "dev-infra.ps1")
+
 $LocalBin = Join-Path $RepoRoot ".dev\bin"
 if (Test-Path $LocalBin) {
     $env:PATH = "$LocalBin;$env:PATH"

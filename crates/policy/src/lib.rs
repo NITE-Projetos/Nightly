@@ -34,6 +34,9 @@ pub fn authorize(role: Role, permission: Permission) -> Result<(), PolicyError> 
                 | Permission::AiChat
                 | Permission::AiToolRead
                 | Permission::ResourceCreate
+                | Permission::ResourceOperate
+                | Permission::ApprovalRead
+                | Permission::ApprovalDecide
         ),
         Role::Developer => matches!(
             permission,
@@ -44,6 +47,9 @@ pub fn authorize(role: Role, permission: Permission) -> Result<(), PolicyError> 
                 | Permission::TaskRead
                 | Permission::AiChat
                 | Permission::AiToolRead
+                | Permission::ResourceCreate
+                | Permission::ResourceOperate
+                | Permission::ApprovalRead
         ),
         Role::Viewer => matches!(
             permission,
@@ -53,6 +59,7 @@ pub fn authorize(role: Role, permission: Permission) -> Result<(), PolicyError> 
                 | Permission::TaskRead
                 | Permission::AiChat
                 | Permission::AiToolRead
+                | Permission::ApprovalRead
         ),
     };
 
@@ -173,6 +180,9 @@ pub fn classify_action(action: &str) -> RiskLevel {
     match action {
         "get_cluster_status"
         | "list_cluster_guests"
+        | "list_available_templates"
+        | "list_project_resources"
+        | "list_approvals"
         | "list_projects"
         | "get_quota_summary"
         | "get_task_status"

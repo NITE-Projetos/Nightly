@@ -19,6 +19,10 @@ use nightly_domain::{
 };
 use nightly_infrastructure::db::{
     ai::list_conversations,
+    approvals::{
+        approve_approval_and_create_task, create_plan_task, get_approval, list_approvals,
+        reject_approval,
+    },
     audit::{NewAuditEvent, list_audit_events, record_audit_event},
     auth::{
         UpsertUserParams, consume_oidc_state, create_session, delete_session,
@@ -28,6 +32,10 @@ use nightly_infrastructure::db::{
     quotas::{
         ReserveQuotaParams, get_tenant_quota_summary, reserve_quota_and_create_task,
         upsert_tenant_quota_policy,
+    },
+    resources::{
+        ProposeActionParams, ProposeCreateResourceParams, list_resources, propose_create_resource,
+        propose_resource_action,
     },
     tasks::{create_task, get_task, list_task_events, list_tasks},
 };
@@ -989,4 +997,402 @@ pub async fn metrics_endpoint(
             .into_response(),
         None => (StatusCode::SERVICE_UNAVAILABLE, "metrics disabled").into_response(),
     }
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/cluster/catalog",
+    responses((status = 200, body = ClusterCatalogDto))
+)]
+pub async fn cluster_catalog(
+    State(state): State<AppState>,
+    jar: CookieJar,
+) -> Result<Json<ClusterCatalogDto>, ApiError> {
+    let auth = require_auth(&state, &jar).await?;
+    nightly_policy::authorize(auth.role, Permission::ClusterRead)?;
+    let catalog = state.proxmox.get_catalog().await;
+    Ok(Json(catalog.into()))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/provisioning/status",
+    responses((status = 200, body = ProvisioningStatusDto))
+)]
+pub async fn provisioning_status(
+    State(state): State<AppState>,
+    jar: CookieJar,
+) -> Result<Json<ProvisioningStatusDto>, ApiError> {
+    let auth = require_auth(&state, &jar).await?;
+    nightly_policy::authorize(auth.role, Permission::ClusterRead)?;
+    Ok(Json(ProvisioningStatusDto {
+        provision_token_configured: state.proxmox_provision.is_configured(),
+        provision_token_id: state.proxmox_provision.config().token_id.clone(),
+        tofu_available: state.tofu.is_bin_available(),
+        state_backend: state.tofu.config().state_backend.clone(),
+        pg_schema: state.tofu.config().pg_schema_name.clone(),
+    }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/resources",
+    responses((status = 200, body = Vec<ManagedResourceDto>))
+)]
+pub async fn resources_list(
+    State(state): State<AppState>,
+    jar: CookieJar,
+) -> Result<Json<Vec<ManagedResourceDto>>, ApiError> {
+    let auth = require_auth(&state, &jar).await?;
+    nightly_policy::authorize(auth.role, Permission::ClusterRead)?;
+    let list = list_resources(&state.pool, auth.tenant_id, None).await?;
+    Ok(Json(list.into_iter().map(Into::into).collect()))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/projects/{project_id}/resources",
+    params(("project_id" = Uuid, Path)),
+    responses((status = 200, body = Vec<ManagedResourceDto>))
+)]
+pub async fn project_resources_list(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    Path(project_id): Path<Uuid>,
+) -> Result<Json<Vec<ManagedResourceDto>>, ApiError> {
+    let auth = require_auth(&state, &jar).await?;
+    nightly_policy::authorize(auth.role, Permission::ProjectRead)?;
+    let list = list_resources(&state.pool, auth.tenant_id, Some(project_id)).await?;
+    Ok(Json(list.into_iter().map(Into::into).collect()))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/projects/{project_id}/resources",
+    params(("project_id" = Uuid, Path)),
+    request_body = CreateResourceRequest,
+    responses((status = 202, body = ProposeResourceResponse), (status = 409, body = ErrorResponse))
+)]
+pub async fn project_resources_propose(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Path(project_id): Path<Uuid>,
+    Json(req): Json<CreateResourceRequest>,
+) -> Result<(StatusCode, Json<ProposeResourceResponse>), ApiError> {
+    let auth = require_auth(&state, &jar).await?;
+    require_csrf(&auth, &headers)?;
+    nightly_policy::authorize(auth.role, Permission::ResourceCreate)?;
+
+    let rtype = match req.resource_type.as_str() {
+        "vm" => ResourceType::Vm,
+        "lxc" => ResourceType::Lxc,
+        other => {
+            return Err(DomainError::Validation(format!(
+                "resource_type inválido: {other} (use 'lxc' ou 'vm')"
+            ))
+            .into());
+        }
+    };
+
+    let ov = state.proxmox.get_overview().await;
+    let existing_vmids: Vec<i64> = ov.guests.iter().map(|g| g.vmid).collect();
+    let inferred_os = req.os_type.unwrap_or_else(|| {
+        let lower = req.template.to_ascii_lowercase();
+        if lower.contains("alpine") {
+            "alpine".to_string()
+        } else if lower.contains("ubuntu") {
+            "ubuntu".to_string()
+        } else {
+            "debian".to_string()
+        }
+    });
+
+    let outcome = propose_create_resource(
+        &state.pool,
+        ProposeCreateResourceParams {
+            tenant_id: auth.tenant_id,
+            project_id,
+            requested_by_user_id: Some(auth.user_id),
+            requested_by_actor: format!("user:{}", auth.email),
+            app_env: state.config.app_env.clone(),
+            resource_type: rtype,
+            hostname: req.hostname,
+            node: req.node,
+            template: req.template,
+            os_type: inferred_os,
+            storage_pool: req.storage_pool.unwrap_or_else(|| "local-zfs".to_string()),
+            bridge: req.bridge.unwrap_or_else(|| "vmbr0".to_string()),
+            ipv4_cidr: req.ipv4_cidr,
+            cpu_cores: req.cpu_cores,
+            memory_mib: req.memory_mib,
+            storage_gib: req.storage_gib,
+            existing_cluster_vmids: existing_vmids,
+        },
+    )
+    .await?;
+
+    record_audit_event(
+        &state.pool,
+        NewAuditEvent {
+            tenant_id: Some(auth.tenant_id),
+            project_id: Some(project_id),
+            resource_id: Some(outcome.resource.id),
+            task_id: None,
+            approval_id: Some(outcome.approval.id),
+            actor_kind: "user",
+            actor_id: &auth.user_id.to_string(),
+            action: &outcome.approval.action_name,
+            policy_decision: "pending_human_approval",
+            correlation_id: &outcome.approval.id.to_string(),
+            payload: outcome.approval.normalized_params.clone(),
+            outcome: "pending",
+        },
+    )
+    .await?;
+
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(ProposeResourceResponse {
+            resource: outcome.resource.into(),
+            approval: outcome.approval.into(),
+        }),
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/resources/{resource_id}/actions",
+    params(("resource_id" = Uuid, Path)),
+    request_body = ResourceActionRequest,
+    responses((status = 202, body = ApprovalDto))
+)]
+pub async fn resource_action_propose(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Path(resource_id): Path<Uuid>,
+    Json(req): Json<ResourceActionRequest>,
+) -> Result<(StatusCode, Json<ApprovalDto>), ApiError> {
+    let auth = require_auth(&state, &jar).await?;
+    require_csrf(&auth, &headers)?;
+
+    let perm = if matches!(req.action.as_str(), "delete" | "delete_resource") {
+        Permission::ResourceDestroy
+    } else {
+        Permission::ResourceOperate
+    };
+    nightly_policy::authorize(auth.role, perm)?;
+
+    let approval = propose_resource_action(
+        &state.pool,
+        ProposeActionParams {
+            tenant_id: auth.tenant_id,
+            resource_id,
+            requested_by_user_id: Some(auth.user_id),
+            requested_by_actor: format!("user:{}", auth.email),
+            action: req.action,
+            new_cpu_cores: req.cpu_cores,
+            new_memory_mib: req.memory_mib,
+            new_storage_gib: req.storage_gib,
+        },
+    )
+    .await?;
+
+    record_audit_event(
+        &state.pool,
+        NewAuditEvent {
+            tenant_id: Some(auth.tenant_id),
+            project_id: approval.project_id,
+            resource_id: approval.resource_id,
+            task_id: None,
+            approval_id: Some(approval.id),
+            actor_kind: "user",
+            actor_id: &auth.user_id.to_string(),
+            action: &approval.action_name,
+            policy_decision: "pending_human_approval",
+            correlation_id: &approval.id.to_string(),
+            payload: approval.normalized_params.clone(),
+            outcome: "pending",
+        },
+    )
+    .await?;
+
+    Ok((StatusCode::ACCEPTED, Json(approval.into())))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/approvals",
+    responses((status = 200, body = Vec<ApprovalDto>))
+)]
+pub async fn approvals_list(
+    State(state): State<AppState>,
+    jar: CookieJar,
+) -> Result<Json<Vec<ApprovalDto>>, ApiError> {
+    let auth = require_auth(&state, &jar).await?;
+    nightly_policy::authorize(auth.role, Permission::ApprovalRead)?;
+    let list = list_approvals(&state.pool, auth.tenant_id, None).await?;
+    Ok(Json(list.into_iter().map(Into::into).collect()))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/approvals/{approval_id}/plan",
+    params(("approval_id" = Uuid, Path)),
+    responses((status = 202, body = TaskDto))
+)]
+pub async fn approvals_plan(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Path(approval_id): Path<Uuid>,
+) -> Result<(StatusCode, Json<TaskDto>), ApiError> {
+    let auth = require_auth(&state, &jar).await?;
+    require_csrf(&auth, &headers)?;
+    nightly_policy::authorize(auth.role, Permission::ApprovalDecide)?;
+
+    let task = create_plan_task(&state.pool, auth.tenant_id, approval_id, auth.user_id).await?;
+    state
+        .queue
+        .enqueue(
+            PlatformJob::GenerateApprovalPlan {
+                task_id: task.id,
+                tenant_id: auth.tenant_id,
+                approval_id,
+            },
+            &task.idempotency_key,
+        )
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+    Ok((StatusCode::ACCEPTED, Json(task.into())))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/approvals/{approval_id}/approve",
+    params(("approval_id" = Uuid, Path)),
+    request_body = ApprovalDecisionRequest,
+    responses((status = 202, body = ApproveExecutionResponse))
+)]
+pub async fn approvals_approve(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Path(approval_id): Path<Uuid>,
+    Json(req): Json<ApprovalDecisionRequest>,
+) -> Result<(StatusCode, Json<ApproveExecutionResponse>), ApiError> {
+    let auth = require_auth(&state, &jar).await?;
+    require_csrf(&auth, &headers)?;
+    nightly_policy::authorize(auth.role, Permission::ApprovalDecide)?;
+
+    let existing = get_approval(&state.pool, auth.tenant_id, approval_id)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("aprovação não encontrada".to_string()))?;
+    if existing.action_name == "delete_resource" {
+        nightly_policy::authorize(auth.role, Permission::ResourceDestroy)?;
+    }
+
+    let note = if req.note.trim().is_empty() {
+        None
+    } else {
+        Some(req.note.trim())
+    };
+    let (approval, task) = approve_approval_and_create_task(
+        &state.pool,
+        auth.tenant_id,
+        approval_id,
+        auth.user_id,
+        note,
+    )
+    .await?;
+
+    state
+        .queue
+        .enqueue(
+            PlatformJob::ExecuteApprovedAction {
+                task_id: task.id,
+                tenant_id: auth.tenant_id,
+                approval_id,
+            },
+            &task.idempotency_key,
+        )
+        .await
+        .map_err(|e| DomainError::Internal(e.to_string()))?;
+
+    record_audit_event(
+        &state.pool,
+        NewAuditEvent {
+            tenant_id: Some(auth.tenant_id),
+            project_id: approval.project_id,
+            resource_id: approval.resource_id,
+            task_id: Some(task.id),
+            approval_id: Some(approval.id),
+            actor_kind: "user",
+            actor_id: &auth.user_id.to_string(),
+            action: "approval_approved",
+            policy_decision: "approved_by_human",
+            correlation_id: &approval.id.to_string(),
+            payload: serde_json::json!({ "action_name": approval.action_name, "note": note }),
+            outcome: "queued",
+        },
+    )
+    .await?;
+
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(ApproveExecutionResponse {
+            approval: approval.into(),
+            task: task.into(),
+        }),
+    ))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/approvals/{approval_id}/reject",
+    params(("approval_id" = Uuid, Path)),
+    request_body = ApprovalDecisionRequest,
+    responses((status = 200, body = ApprovalDto))
+)]
+pub async fn approvals_reject(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    headers: HeaderMap,
+    Path(approval_id): Path<Uuid>,
+    Json(req): Json<ApprovalDecisionRequest>,
+) -> Result<Json<ApprovalDto>, ApiError> {
+    let auth = require_auth(&state, &jar).await?;
+    require_csrf(&auth, &headers)?;
+    nightly_policy::authorize(auth.role, Permission::ApprovalDecide)?;
+
+    let note = if req.note.trim().is_empty() {
+        None
+    } else {
+        Some(req.note.trim())
+    };
+    let approval =
+        reject_approval(&state.pool, auth.tenant_id, approval_id, auth.user_id, note).await?;
+
+    record_audit_event(
+        &state.pool,
+        NewAuditEvent {
+            tenant_id: Some(auth.tenant_id),
+            project_id: approval.project_id,
+            resource_id: approval.resource_id,
+            task_id: None,
+            approval_id: Some(approval.id),
+            actor_kind: "user",
+            actor_id: &auth.user_id.to_string(),
+            action: "approval_rejected",
+            policy_decision: "rejected_by_human",
+            correlation_id: &approval.id.to_string(),
+            payload: serde_json::json!({ "action_name": approval.action_name, "note": note }),
+            outcome: "rejected",
+        },
+    )
+    .await?;
+
+    Ok(Json(approval.into()))
 }

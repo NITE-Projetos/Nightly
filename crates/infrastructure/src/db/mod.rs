@@ -1,8 +1,10 @@
 pub mod ai;
+pub mod approvals;
 pub mod audit;
 pub mod auth;
 pub mod projects;
 pub mod quotas;
+pub mod resources;
 pub mod tasks;
 pub mod vmid;
 

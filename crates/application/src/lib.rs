@@ -4,7 +4,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use nightly_ai::{AiOrchestrator, providers::AiProvidersConfig};
-use nightly_infrastructure::{ProxmoxConfig, ProxmoxReadOnlyClient};
+use nightly_infrastructure::{
+    OpenTofuConfig, OpenTofuRunner, ProxmoxConfig, ProxmoxProvisionClient, ProxmoxProvisionConfig,
+    ProxmoxReadOnlyClient,
+};
 use secrecy::SecretString;
 use url::Url;
 use uuid::Uuid;
@@ -37,6 +40,8 @@ pub struct AppConfig {
     pub session_ttl_hours: i64,
     pub entra: EntraOidcConfig,
     pub proxmox: ProxmoxConfig,
+    pub proxmox_provision: ProxmoxProvisionConfig,
+    pub tofu: OpenTofuConfig,
     pub ai: AiProvidersConfig,
 }
 
@@ -71,15 +76,46 @@ impl AppConfig {
             .parse::<u64>()
             .unwrap_or(5)
             .clamp(1, 30);
+        let ca_cert_path = env_opt("PROXMOX_CA_CERT_PATH").map(PathBuf::from);
+        let insecure_skip_tls_verify = env_bool("PROXMOX_INSECURE_SKIP_TLS_VERIFY", true);
 
         let proxmox = ProxmoxConfig {
-            urls,
+            urls: urls.clone(),
             api_token_id: env_opt("PROXMOX_API_TOKEN_ID"),
             api_token_secret: env_opt("PROXMOX_API_TOKEN_SECRET").map(SecretString::from),
-            ca_cert_path: env_opt("PROXMOX_CA_CERT_PATH").map(PathBuf::from),
-            insecure_skip_tls_verify: env_bool("PROXMOX_INSECURE_SKIP_TLS_VERIFY", true),
+            ca_cert_path: ca_cert_path.clone(),
+            insecure_skip_tls_verify,
             timeout: Duration::from_secs(proxmox_timeout_secs),
             app_env: app_env.clone(),
+        };
+
+        let proxmox_provision = ProxmoxProvisionConfig {
+            urls,
+            token_id: env_opt("PROXMOX_PROVISION_TOKEN_ID"),
+            token_secret: env_opt("PROXMOX_PROVISION_TOKEN_SECRET").map(SecretString::from),
+            ca_cert_path,
+            insecure_skip_tls_verify,
+            timeout: Duration::from_secs(proxmox_timeout_secs.max(15)),
+            app_env: app_env.clone(),
+        };
+
+        let default_tofu_bin = if PathBuf::from(".dev/bin/tofu.exe").exists() {
+            ".dev/bin/tofu.exe"
+        } else {
+            "tofu"
+        };
+        let tofu = OpenTofuConfig {
+            tofu_bin: PathBuf::from(env_or("TOFU_BIN", default_tofu_bin)),
+            work_dir: PathBuf::from(env_or("TOFU_WORK_DIR", ".dev/tofu-workspaces")),
+            modules_dir: PathBuf::from(env_or("TOFU_MODULES_DIR", "infra/tofu/modules")),
+            state_backend: env_or("TOFU_STATE_BACKEND", "pg"),
+            pg_conn_str: database_url.clone(),
+            pg_schema_name: env_or("TOFU_PG_SCHEMA", "nightly_tofu_state"),
+            s3_endpoint: env_opt("S3_ENDPOINT"),
+            s3_bucket: env_opt("S3_BUCKET"),
+            s3_region: env_or("S3_REGION", "us-east-1"),
+            s3_access_key: env_opt("S3_ACCESS_KEY"),
+            s3_secret_key: env_opt("S3_SECRET_KEY"),
         };
 
         let entra = EntraOidcConfig {
@@ -116,6 +152,8 @@ impl AppConfig {
             session_ttl_hours,
             entra,
             proxmox,
+            proxmox_provision,
+            tofu,
             ai,
         })
     }
@@ -139,6 +177,8 @@ pub struct AppState {
     pub pool: sqlx::PgPool,
     pub default_tenant_id: Uuid,
     pub proxmox: ProxmoxReadOnlyClient,
+    pub proxmox_provision: ProxmoxProvisionClient,
+    pub tofu: OpenTofuRunner,
     pub queue: nightly_queue::ApalisPostgresQueue,
     pub ai: AiOrchestrator,
 }

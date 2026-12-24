@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use nightly_domain::{
-    ClusterConnectionStatus, ClusterOverview, ProxmoxGuestSummary, ProxmoxNodeSummary,
-    ProxmoxStorageSummary,
+    ClusterCatalog, ClusterConnectionStatus, ClusterOverview, ProxmoxGuestSummary,
+    ProxmoxNetworkBridge, ProxmoxNodeSummary, ProxmoxStorageSummary, ProxmoxTemplateItem,
 };
 use nightly_observability::redact_secrets;
 use reqwest::{Certificate, Client, header};
@@ -100,21 +100,52 @@ struct PveResourceEntry {
     plugintype: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct PveStorageContentEntry {
+    volid: String,
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    format: Option<String>,
+    #[serde(default)]
+    size: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PveNetworkEntry {
+    iface: String,
+    #[serde(rename = "type", default)]
+    iface_type: Option<String>,
+    #[serde(default)]
+    active: Option<i64>,
+    #[serde(default)]
+    cidr: Option<String>,
+    #[serde(default)]
+    gateway: Option<String>,
+}
+
 struct CachedOverview {
     fetched_at: Instant,
     overview: ClusterOverview,
 }
 
+struct CachedCatalog {
+    fetched_at: Instant,
+    catalog: ClusterCatalog,
+}
+
 /// Strictly Read-Only Proxmox VE API Client.
 ///
 /// SAFETY GUARANTEE (Delivery 1): this type exposes ONLY HTTP `GET` calls against
-/// read-only inventory endpoints (`/version`, `/cluster/status`, `/cluster/resources`).
+/// read-only inventory endpoints (`/version`, `/cluster/status`, `/cluster/resources`,
+/// `/nodes/{node}/storage/local/content`, `/nodes/{node}/network`).
 /// No mutating HTTP verb exists on this client.
 #[derive(Clone)]
 pub struct ProxmoxReadOnlyClient {
     config: Arc<ProxmoxConfig>,
     http: Client,
     cache: Arc<RwLock<Option<CachedOverview>>>,
+    catalog_cache: Arc<RwLock<Option<CachedCatalog>>>,
     cache_ttl: Duration,
 }
 
@@ -151,6 +182,7 @@ impl ProxmoxReadOnlyClient {
             config: Arc::new(config),
             http,
             cache: Arc::new(RwLock::new(None)),
+            catalog_cache: Arc::new(RwLock::new(None)),
             cache_ttl: Duration::from_secs(10),
         })
     }
@@ -397,6 +429,130 @@ impl ProxmoxReadOnlyClient {
             guests,
             collected_at: Utc::now(),
         })
+    }
+
+    /// Returns cached read-only catalog of LXC templates, ISOs, bridges, and pools (30s TTL).
+    pub async fn get_catalog(&self) -> ClusterCatalog {
+        {
+            let guard = self.catalog_cache.read().await;
+            if let Some(cached) = guard.as_ref()
+                && cached.fetched_at.elapsed() < Duration::from_secs(30)
+            {
+                return cached.catalog.clone();
+            }
+        }
+
+        let overview = self.get_overview().await;
+        let mut templates = Vec::new();
+        let mut bridges = Vec::new();
+        let mut storage_pools_set = std::collections::BTreeSet::new();
+
+        for s in &overview.storages {
+            if s.status == "available" && (s.storage != "local" || storage_pools_set.is_empty()) {
+                storage_pools_set.insert(s.storage.clone());
+            }
+        }
+        if storage_pools_set.is_empty() {
+            storage_pools_set.insert("local-zfs".to_string());
+        }
+
+        let mut message = overview.message.clone();
+        if let Some(active) = overview
+            .active_endpoint
+            .as_deref()
+            .and_then(|s| Url::parse(s).ok())
+        {
+            for node in overview.nodes.iter().filter(|n| n.online) {
+                let content_path = format!("/api2/json/nodes/{}/storage/local/content", node.name);
+                match self
+                    .get_json::<PveEnvelope<Vec<PveStorageContentEntry>>>(&active, &content_path)
+                    .await
+                {
+                    Ok(env) => {
+                        for entry in env.data {
+                            let content_type = entry.content.unwrap_or_default();
+                            if !matches!(content_type.as_str(), "vztmpl" | "iso") {
+                                continue;
+                            }
+                            let lower = entry.volid.to_ascii_lowercase();
+                            let inferred_os_type = if lower.contains("alpine") {
+                                "alpine"
+                            } else if lower.contains("ubuntu") {
+                                "ubuntu"
+                            } else {
+                                "debian"
+                            }
+                            .to_string();
+                            templates.push(ProxmoxTemplateItem {
+                                volid: entry.volid,
+                                node: node.name.clone(),
+                                content_type,
+                                format: entry.format.unwrap_or_default(),
+                                size_bytes: entry.size,
+                                inferred_os_type,
+                            });
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(node = %node.name, error = %redact_secrets(&err.to_string()), "Failed reading storage content");
+                        message = Some(format!(
+                            "Leitura parcial do catálogo de templates no nó {}: {}",
+                            node.name,
+                            redact_secrets(&err.to_string())
+                        ));
+                    }
+                }
+
+                let net_path = format!("/api2/json/nodes/{}/network", node.name);
+                match self
+                    .get_json::<PveEnvelope<Vec<PveNetworkEntry>>>(&active, &net_path)
+                    .await
+                {
+                    Ok(env) => {
+                        for entry in env.data {
+                            let ty = entry.iface_type.unwrap_or_default();
+                            if !matches!(ty.as_str(), "bridge" | "vnet") {
+                                continue;
+                            }
+                            bridges.push(ProxmoxNetworkBridge {
+                                iface: entry.iface,
+                                node: node.name.clone(),
+                                active: entry.active.unwrap_or(0) == 1,
+                                cidr: entry.cidr,
+                                gateway: entry.gateway,
+                            });
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(node = %node.name, error = %redact_secrets(&err.to_string()), "Failed reading node networks");
+                    }
+                }
+            }
+        }
+
+        templates.sort_by(|a, b| {
+            a.node
+                .cmp(&b.node)
+                .then(a.content_type.cmp(&b.content_type))
+                .then(a.volid.cmp(&b.volid))
+        });
+        bridges.sort_by(|a, b| a.node.cmp(&b.node).then(a.iface.cmp(&b.iface)));
+
+        let catalog = ClusterCatalog {
+            templates,
+            bridges,
+            storage_pools: storage_pools_set.into_iter().collect(),
+            nodes: overview.nodes,
+            message,
+            collected_at: Utc::now(),
+        };
+
+        let mut guard = self.catalog_cache.write().await;
+        *guard = Some(CachedCatalog {
+            fetched_at: Instant::now(),
+            catalog: catalog.clone(),
+        });
+        catalog
     }
 
     /// Exclusively performs HTTP `GET` requests.

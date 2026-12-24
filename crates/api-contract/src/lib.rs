@@ -1,7 +1,8 @@
 use chrono::{DateTime, Utc};
 use nightly_domain::{
-    AuditEventRecord, ClusterConnectionStatus, ClusterOverview, Project, ProxmoxGuestSummary,
-    ProxmoxNodeSummary, ProxmoxStorageSummary, QuotaLimits, QuotaSummary, QuotaUsage,
+    ApprovalRecord, AuditEventRecord, ClusterCatalog, ClusterConnectionStatus, ClusterOverview,
+    ManagedResource, Project, ProxmoxGuestSummary, ProxmoxNetworkBridge, ProxmoxNodeSummary,
+    ProxmoxStorageSummary, ProxmoxTemplateItem, QuotaLimits, QuotaSummary, QuotaUsage,
     TaskEventRecord, TaskRecord,
 };
 use serde::{Deserialize, Serialize};
@@ -466,4 +467,221 @@ pub struct AiConversationDto {
     pub title: String,
     pub provider: String,
     pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ProxmoxTemplateDto {
+    pub volid: String,
+    pub node: String,
+    pub content_type: String,
+    pub format: String,
+    pub size_bytes: Option<i64>,
+    pub inferred_os_type: String,
+}
+
+impl From<ProxmoxTemplateItem> for ProxmoxTemplateDto {
+    fn from(v: ProxmoxTemplateItem) -> Self {
+        Self {
+            volid: v.volid,
+            node: v.node,
+            content_type: v.content_type,
+            format: v.format,
+            size_bytes: v.size_bytes,
+            inferred_os_type: v.inferred_os_type,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ProxmoxNetworkBridgeDto {
+    pub iface: String,
+    pub node: String,
+    pub active: bool,
+    pub cidr: Option<String>,
+    pub gateway: Option<String>,
+}
+
+impl From<ProxmoxNetworkBridge> for ProxmoxNetworkBridgeDto {
+    fn from(v: ProxmoxNetworkBridge) -> Self {
+        Self {
+            iface: v.iface,
+            node: v.node,
+            active: v.active,
+            cidr: v.cidr,
+            gateway: v.gateway,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ClusterCatalogDto {
+    pub templates: Vec<ProxmoxTemplateDto>,
+    pub bridges: Vec<ProxmoxNetworkBridgeDto>,
+    pub storage_pools: Vec<String>,
+    pub nodes: Vec<ProxmoxNodeDto>,
+    pub message: Option<String>,
+    pub collected_at: DateTime<Utc>,
+}
+
+impl From<ClusterCatalog> for ClusterCatalogDto {
+    fn from(v: ClusterCatalog) -> Self {
+        Self {
+            templates: v.templates.into_iter().map(Into::into).collect(),
+            bridges: v.bridges.into_iter().map(Into::into).collect(),
+            storage_pools: v.storage_pools,
+            nodes: v.nodes.into_iter().map(Into::into).collect(),
+            message: v.message,
+            collected_at: v.collected_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ProvisioningStatusDto {
+    pub provision_token_configured: bool,
+    pub provision_token_id: Option<String>,
+    pub tofu_available: bool,
+    pub state_backend: String,
+    pub pg_schema: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ManagedResourceDto {
+    pub id: Uuid,
+    pub tenant_id: Uuid,
+    pub project_id: Uuid,
+    pub name: String,
+    pub resource_type: String,
+    pub vmid: Option<i32>,
+    pub node: Option<String>,
+    pub template: String,
+    pub os_type: String,
+    pub storage_pool: String,
+    pub bridge: String,
+    pub cpu_cores: i32,
+    pub memory_mib: i64,
+    pub storage_gib: i64,
+    pub desired_state: String,
+    pub observed_state: String,
+    pub tofu_state_key: Option<String>,
+    pub ipv4_address: Option<String>,
+    pub domain: Option<String>,
+    pub last_error: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl From<ManagedResource> for ManagedResourceDto {
+    fn from(v: ManagedResource) -> Self {
+        Self {
+            id: v.id,
+            tenant_id: v.tenant_id,
+            project_id: v.project_id,
+            name: v.name,
+            resource_type: v.resource_type,
+            vmid: v.vmid,
+            node: v.node,
+            template: v.template,
+            os_type: v.os_type,
+            storage_pool: v.storage_pool,
+            bridge: v.bridge,
+            cpu_cores: v.cpu_cores,
+            memory_mib: v.memory_mib,
+            storage_gib: v.storage_gib,
+            desired_state: v.desired_state,
+            observed_state: v.observed_state,
+            tofu_state_key: v.tofu_state_key,
+            ipv4_address: v.ipv4_address,
+            domain: v.domain,
+            last_error: v.last_error,
+            created_at: v.created_at,
+            updated_at: v.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct CreateResourceRequest {
+    pub resource_type: String,
+    pub hostname: String,
+    pub node: String,
+    pub template: String,
+    pub os_type: Option<String>,
+    pub storage_pool: Option<String>,
+    pub bridge: Option<String>,
+    pub ipv4_cidr: Option<String>,
+    pub cpu_cores: i32,
+    pub memory_mib: i64,
+    pub storage_gib: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ResourceActionRequest {
+    pub action: String,
+    pub cpu_cores: Option<i32>,
+    pub memory_mib: Option<i64>,
+    pub storage_gib: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ApprovalDto {
+    pub id: Uuid,
+    pub tenant_id: Uuid,
+    pub project_id: Option<Uuid>,
+    pub resource_id: Option<Uuid>,
+    pub reservation_id: Option<Uuid>,
+    pub requested_by_actor: String,
+    pub action_name: String,
+    pub risk_level: String,
+    pub summary: String,
+    pub normalized_params: serde_json::Value,
+    pub plan_output: Option<String>,
+    pub decision_note: Option<String>,
+    pub status: String,
+    pub decided_by: Option<Uuid>,
+    pub expires_at: DateTime<Utc>,
+    pub decided_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+impl From<ApprovalRecord> for ApprovalDto {
+    fn from(v: ApprovalRecord) -> Self {
+        Self {
+            id: v.id,
+            tenant_id: v.tenant_id,
+            project_id: v.project_id,
+            resource_id: v.resource_id,
+            reservation_id: v.reservation_id,
+            requested_by_actor: v.requested_by_actor,
+            action_name: v.action_name,
+            risk_level: v.risk_level,
+            summary: v.summary,
+            normalized_params: v.normalized_params,
+            plan_output: v.plan_output,
+            decision_note: v.decision_note,
+            status: v.status,
+            decided_by: v.decided_by,
+            expires_at: v.expires_at,
+            decided_at: v.decided_at,
+            created_at: v.created_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ProposeResourceResponse {
+    pub resource: ManagedResourceDto,
+    pub approval: ApprovalDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ApprovalDecisionRequest {
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ApproveExecutionResponse {
+    pub approval: ApprovalDto,
+    pub task: TaskDto,
 }

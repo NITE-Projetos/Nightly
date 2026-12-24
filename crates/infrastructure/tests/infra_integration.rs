@@ -316,3 +316,200 @@ async fn proxmox_read_only_client_fails_over_and_parses_cluster_state() {
     j1.abort();
     j2.abort();
 }
+
+#[tokio::test]
+async fn vmid_allocator_skips_legacy_cluster_ids_and_approval_reject_releases_quota_and_vmid() {
+    use nightly_infrastructure::db::{
+        approvals::reject_approval,
+        resources::{ProposeCreateResourceParams, get_resource, propose_create_resource},
+    };
+
+    let pool = setup_test_pool().await;
+    let tenant_id = create_test_tenant(&pool, "prop").await;
+    let user_id: Uuid = sqlx::query(
+        "INSERT INTO users (issuer, subject, email, display_name) VALUES ('test', $1, $2, 'Tester') RETURNING id",
+    )
+    .bind(format!("sub-{}", Uuid::new_v4()))
+    .bind(format!("tester-{}@nite.tec.br", Uuid::new_v4().simple()))
+    .fetch_one(&pool)
+    .await
+    .expect("insert user")
+    .get("id");
+
+    sqlx::query(
+        r#"
+        INSERT INTO quota_policies (
+            scope_type, scope_id, tenant_id,
+            max_cpu_cores, max_memory_mib, max_storage_gib,
+            max_vms, max_lxcs, max_applications,
+            warn_threshold_pct, critical_threshold_pct,
+            explicit_override, is_placeholder, note
+        )
+        VALUES ('tenant', $1, $1, 4, 8192, 100, 2, 2, 10, 80, 90, FALSE, FALSE, 'test')
+        "#,
+    )
+    .bind(tenant_id)
+    .execute(&pool)
+    .await
+    .expect("insert quota");
+
+    let project = create_project(&pool, tenant_id, "infra", "Infra", "", None)
+        .await
+        .expect("create project");
+
+    // Simulate legacy cluster IDs matching NITE's real cluster (100..=105, 107, 108, 200..=204, 210..=250)
+    let mut legacy_vmids: Vec<i64> = (100..=105).collect();
+    legacy_vmids.extend([107, 108]);
+    legacy_vmids.extend(200..=204);
+    legacy_vmids.extend(210..=250);
+
+    // 1. Propose LXC -> picks 205, reserves quota, stays pending_approval
+    let lxc_out = propose_create_resource(
+        &pool,
+        ProposeCreateResourceParams {
+            tenant_id,
+            project_id: project.id,
+            requested_by_user_id: Some(user_id),
+            requested_by_actor: "ai_agent:test".to_string(),
+            app_env: "development".to_string(),
+            resource_type: ResourceType::Lxc,
+            hostname: "test-lxc".to_string(),
+            node: "datacenter01".to_string(),
+            template: "local:vztmpl/alpine-3.24-default_20261105_amd64.tar.xz".to_string(),
+            os_type: "alpine".to_string(),
+            storage_pool: "local-zfs".to_string(),
+            bridge: "vmbr0".to_string(),
+            ipv4_cidr: None,
+            cpu_cores: 2,
+            memory_mib: 1024,
+            storage_gib: 10,
+            existing_cluster_vmids: legacy_vmids.clone(),
+        },
+    )
+    .await
+    .expect("propose lxc");
+
+    assert_eq!(lxc_out.resource.vmid, Some(205));
+    assert_eq!(lxc_out.resource.observed_state, "pending_approval");
+    assert_eq!(lxc_out.approval.status, "pending");
+
+    // 2. Propose VM -> picks 106
+    let vm_out = propose_create_resource(
+        &pool,
+        ProposeCreateResourceParams {
+            tenant_id,
+            project_id: project.id,
+            requested_by_user_id: Some(user_id),
+            requested_by_actor: "user:test".to_string(),
+            app_env: "development".to_string(),
+            resource_type: ResourceType::Vm,
+            hostname: "test-vm".to_string(),
+            node: "datacenter01".to_string(),
+            template: "local:iso/debian-13.5.0-amd64-DVD-1.iso".to_string(),
+            os_type: "debian".to_string(),
+            storage_pool: "local-zfs".to_string(),
+            bridge: "vmbr0".to_string(),
+            ipv4_cidr: None,
+            cpu_cores: 2,
+            memory_mib: 2048,
+            storage_gib: 20,
+            existing_cluster_vmids: legacy_vmids,
+        },
+    )
+    .await
+    .expect("propose vm");
+
+    assert_eq!(vm_out.resource.vmid, Some(106));
+
+    // 3. Reject LXC approval -> releases quota reservation and VMID 205
+    let rejected = reject_approval(&pool, tenant_id, lxc_out.approval.id, user_id, Some("no"))
+        .await
+        .expect("reject lxc");
+    assert_eq!(rejected.status, "rejected");
+
+    let cancelled_res = get_resource(&pool, tenant_id, lxc_out.resource.id)
+        .await
+        .expect("get resource")
+        .expect("exists");
+    assert_eq!(cancelled_res.observed_state, "cancelled");
+
+    let vmid_status: String = sqlx::query("SELECT status FROM vmid_allocations WHERE vmid = 205")
+        .fetch_one(&pool)
+        .await
+        .expect("vmid row")
+        .get("status");
+    assert_eq!(vmid_status, "released");
+
+    let q_status: String = sqlx::query("SELECT status FROM quota_reservations WHERE id = $1")
+        .bind(lxc_out.approval.reservation_id.unwrap())
+        .fetch_one(&pool)
+        .await
+        .expect("quota row")
+        .get("status");
+    assert_eq!(q_status, "released");
+}
+
+#[tokio::test]
+async fn proxmox_provision_client_executes_power_action_and_polls_upid_against_mock() {
+    use axum::routing::post;
+    use nightly_infrastructure::{ProxmoxProvisionClient, ProxmoxProvisionConfig};
+
+    let upid = "UPID:datacenter01:000123:00456:qmstart:205:nightly-prov@pve:";
+    let upid_clone = upid.to_string();
+
+    let mock_app = Router::new()
+        .route(
+            "/api2/json/version",
+            get(|| async { Json(serde_json::json!({ "data": { "version": "9.2.3" } })) }),
+        )
+        .route(
+            "/api2/json/nodes/datacenter01/lxc/205/status/start",
+            post(move || {
+                let u = upid_clone.clone();
+                async move { Json(serde_json::json!({ "data": u })) }
+            }),
+        )
+        .route(
+            "/api2/json/nodes/datacenter01/tasks/{upid}/status",
+            get(|| async {
+                Json(serde_json::json!({
+                    "data": { "status": "stopped", "exitstatus": "OK" }
+                }))
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_app).await;
+    });
+
+    let client = ProxmoxProvisionClient::new(ProxmoxProvisionConfig {
+        urls: vec![Url::parse(&format!("http://{addr}")).unwrap()],
+        token_id: Some("nightly-prov@pve!opentofu".to_string()),
+        token_secret: Some(SecretString::from("mock-secret".to_string())),
+        ca_cert_path: None,
+        insecure_skip_tls_verify: false,
+        timeout: Duration::from_secs(3),
+        app_env: "development".to_string(),
+    })
+    .expect("build provision client");
+
+    let (base, returned_upid) = client
+        .guest_power_action("datacenter01", "lxc", 205, "start_resource")
+        .await
+        .expect("start action");
+    assert_eq!(returned_upid, upid);
+
+    client
+        .wait_for_upid(
+            &base,
+            "datacenter01",
+            &returned_upid,
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("upid OK");
+
+    srv.abort();
+}

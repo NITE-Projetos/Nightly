@@ -68,6 +68,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/approvals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["approvals_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/approvals/{approval_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["approvals_approve"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/approvals/{approval_id}/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["approvals_plan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/approvals/{approval_id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["approvals_reject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/audit": {
         parameters: {
             query?: never;
@@ -126,6 +190,22 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["logout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cluster/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["cluster_catalog"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -244,6 +324,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/resources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["project_resources_list"];
+        put?: never;
+        post: operations["project_resources_propose"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/provisioning/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["provisioning_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/quotas": {
         parameters: {
             query?: never;
@@ -254,6 +366,38 @@ export interface paths {
         get: operations["quotas_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["resources_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resources/{resource_id}/actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["resource_action_propose"];
         delete?: never;
         options?: never;
         head?: never;
@@ -334,6 +478,41 @@ export interface components {
             risk_level: string;
             tool_name: string;
         };
+        ApprovalDecisionRequest: {
+            note?: string;
+        };
+        ApprovalDto: {
+            action_name: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            decided_at?: string | null;
+            /** Format: uuid */
+            decided_by?: string | null;
+            decision_note?: string | null;
+            /** Format: date-time */
+            expires_at: string;
+            /** Format: uuid */
+            id: string;
+            normalized_params: unknown;
+            plan_output?: string | null;
+            /** Format: uuid */
+            project_id?: string | null;
+            requested_by_actor: string;
+            /** Format: uuid */
+            reservation_id?: string | null;
+            /** Format: uuid */
+            resource_id?: string | null;
+            risk_level: string;
+            status: string;
+            summary: string;
+            /** Format: uuid */
+            tenant_id: string;
+        };
+        ApproveExecutionResponse: {
+            approval: components["schemas"]["ApprovalDto"];
+            task: components["schemas"]["TaskDto"];
+        };
         AuditEventDto: {
             action: string;
             actor_id: string;
@@ -360,6 +539,15 @@ export interface components {
             oidc_provider: string;
             platform_name: string;
         };
+        ClusterCatalogDto: {
+            bridges: components["schemas"]["ProxmoxNetworkBridgeDto"][];
+            /** Format: date-time */
+            collected_at: string;
+            message?: string | null;
+            nodes: components["schemas"]["ProxmoxNodeDto"][];
+            storage_pools: string[];
+            templates: components["schemas"]["ProxmoxTemplateDto"][];
+        };
         ClusterOverviewDto: {
             active_endpoint?: string | null;
             cluster_name?: string | null;
@@ -380,6 +568,22 @@ export interface components {
             name: string;
             slug: string;
         };
+        CreateResourceRequest: {
+            bridge?: string | null;
+            /** Format: int32 */
+            cpu_cores: number;
+            hostname: string;
+            ipv4_cidr?: string | null;
+            /** Format: int64 */
+            memory_mib: number;
+            node: string;
+            os_type?: string | null;
+            resource_type: string;
+            /** Format: int64 */
+            storage_gib: number;
+            storage_pool?: string | null;
+            template: string;
+        };
         DevLoginRequest: {
             display_name?: string | null;
             email?: string | null;
@@ -396,6 +600,39 @@ export interface components {
             status: string;
             /** Format: date-time */
             timestamp: string;
+        };
+        ManagedResourceDto: {
+            bridge: string;
+            /** Format: int32 */
+            cpu_cores: number;
+            /** Format: date-time */
+            created_at: string;
+            desired_state: string;
+            domain?: string | null;
+            /** Format: uuid */
+            id: string;
+            ipv4_address?: string | null;
+            last_error?: string | null;
+            /** Format: int64 */
+            memory_mib: number;
+            name: string;
+            node?: string | null;
+            observed_state: string;
+            os_type: string;
+            /** Format: uuid */
+            project_id: string;
+            resource_type: string;
+            /** Format: int64 */
+            storage_gib: number;
+            storage_pool: string;
+            template: string;
+            /** Format: uuid */
+            tenant_id: string;
+            tofu_state_key?: string | null;
+            /** Format: date-time */
+            updated_at: string;
+            /** Format: int32 */
+            vmid?: number | null;
         };
         MeResponse: {
             csrf_token: string;
@@ -423,6 +660,17 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
         };
+        ProposeResourceResponse: {
+            approval: components["schemas"]["ApprovalDto"];
+            resource: components["schemas"]["ManagedResourceDto"];
+        };
+        ProvisioningStatusDto: {
+            pg_schema: string;
+            provision_token_configured: boolean;
+            provision_token_id?: string | null;
+            state_backend: string;
+            tofu_available: boolean;
+        };
         ProxmoxGuestDto: {
             /** Format: double */
             cpu_usage_pct?: number | null;
@@ -442,6 +690,13 @@ export interface components {
             uptime_seconds?: number | null;
             /** Format: int64 */
             vmid: number;
+        };
+        ProxmoxNetworkBridgeDto: {
+            active: boolean;
+            cidr?: string | null;
+            gateway?: string | null;
+            iface: string;
+            node: string;
         };
         ProxmoxNodeDto: {
             /** Format: int64 */
@@ -468,6 +723,15 @@ export interface components {
             total_bytes?: number | null;
             /** Format: int64 */
             used_bytes?: number | null;
+        };
+        ProxmoxTemplateDto: {
+            content_type: string;
+            format: string;
+            inferred_os_type: string;
+            node: string;
+            /** Format: int64 */
+            size_bytes?: number | null;
+            volid: string;
         };
         QuotaLimitsDto: {
             /** Format: int32 */
@@ -524,6 +788,15 @@ export interface components {
             /** Format: uuid */
             reservation_id: string;
             task: components["schemas"]["TaskDto"];
+        };
+        ResourceActionRequest: {
+            action: string;
+            /** Format: int32 */
+            cpu_cores?: number | null;
+            /** Format: int64 */
+            memory_mib?: number | null;
+            /** Format: int64 */
+            storage_gib?: number | null;
         };
         TaskDto: {
             /** Format: int32 */
@@ -672,6 +945,96 @@ export interface operations {
             };
         };
     };
+    approvals_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalDto"][];
+                };
+            };
+        };
+    };
+    approvals_approve: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                approval_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApprovalDecisionRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApproveExecutionResponse"];
+                };
+            };
+        };
+    };
+    approvals_plan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                approval_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskDto"];
+                };
+            };
+        };
+    };
+    approvals_reject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                approval_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApprovalDecisionRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalDto"];
+                };
+            };
+        };
+    };
     audit_list: {
         parameters: {
             query?: never;
@@ -755,6 +1118,25 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    cluster_catalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClusterCatalogDto"];
+                };
             };
         };
     };
@@ -947,6 +1329,79 @@ export interface operations {
             };
         };
     };
+    project_resources_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedResourceDto"][];
+                };
+            };
+        };
+    };
+    project_resources_propose: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateResourceRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProposeResourceResponse"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    provisioning_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProvisioningStatusDto"];
+                };
+            };
+        };
+    };
     quotas_get: {
         parameters: {
             query?: never;
@@ -962,6 +1417,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["QuotaSummaryDto"];
+                };
+            };
+        };
+    };
+    resources_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedResourceDto"][];
+                };
+            };
+        };
+    };
+    resource_action_propose: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                resource_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResourceActionRequest"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalDto"];
                 };
             };
         };

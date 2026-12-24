@@ -4,10 +4,15 @@ use apalis::prelude::*;
 use apalis_postgres::{Config as ApalisConfig, PostgresStorage};
 use async_trait::async_trait;
 use nightly_infrastructure::{
-    ProxmoxReadOnlyClient,
+    OpenTofuRunner, ProxmoxProvisionClient, ProxmoxReadOnlyClient, TofuResourceSpec,
     db::{
+        approvals::{get_approval, save_approval_plan_output},
         audit::{NewAuditEvent, record_audit_event},
         quotas::release_reservation,
+        resources::{
+            mark_resource_deleted, mark_resource_provisioned, mark_resource_state,
+            record_tofu_state_version,
+        },
         tasks::{
             append_task_progress, mark_task_failed, mark_task_running, mark_task_succeeded,
             recover_stale_tasks,
@@ -35,20 +40,43 @@ pub enum PlatformJob {
         reservation_id: Uuid,
         dry_run: bool,
     },
+    GenerateApprovalPlan {
+        task_id: Uuid,
+        tenant_id: Uuid,
+        approval_id: Uuid,
+    },
+    ExecuteApprovedAction {
+        task_id: Uuid,
+        tenant_id: Uuid,
+        approval_id: Uuid,
+    },
 }
 
 impl PlatformJob {
     pub fn task_id(&self) -> Uuid {
         match self {
-            PlatformJob::SyncClusterInventory { task_id, .. } => *task_id,
-            PlatformJob::ValidateQuotaReservation { task_id, .. } => *task_id,
+            PlatformJob::SyncClusterInventory { task_id, .. }
+            | PlatformJob::ValidateQuotaReservation { task_id, .. }
+            | PlatformJob::GenerateApprovalPlan { task_id, .. }
+            | PlatformJob::ExecuteApprovedAction { task_id, .. } => *task_id,
         }
     }
 
     pub fn tenant_id(&self) -> Uuid {
         match self {
-            PlatformJob::SyncClusterInventory { tenant_id, .. } => *tenant_id,
-            PlatformJob::ValidateQuotaReservation { tenant_id, .. } => *tenant_id,
+            PlatformJob::SyncClusterInventory { tenant_id, .. }
+            | PlatformJob::ValidateQuotaReservation { tenant_id, .. }
+            | PlatformJob::GenerateApprovalPlan { tenant_id, .. }
+            | PlatformJob::ExecuteApprovedAction { tenant_id, .. } => *tenant_id,
+        }
+    }
+
+    pub fn action_label(&self) -> &'static str {
+        match self {
+            PlatformJob::SyncClusterInventory { .. } => "sync_cluster_inventory",
+            PlatformJob::ValidateQuotaReservation { .. } => "validate_quota_reservation",
+            PlatformJob::GenerateApprovalPlan { .. } => "generate_approval_plan",
+            PlatformJob::ExecuteApprovedAction { .. } => "execute_approved_action",
         }
     }
 }
@@ -59,6 +87,8 @@ pub enum QueueError {
     Apalis(String),
     #[error("infrastructure error: {0}")]
     Infra(#[from] nightly_infrastructure::InfraError),
+    #[error("approval guard rejected execution: {0}")]
+    Unapproved(String),
 }
 
 #[async_trait]
@@ -113,6 +143,58 @@ impl TaskQueue for ApalisPostgresQueue {
 pub struct WorkerDependencies {
     pub pool: PgPool,
     pub proxmox: ProxmoxReadOnlyClient,
+    pub proxmox_provision: ProxmoxProvisionClient,
+    pub tofu: OpenTofuRunner,
+}
+
+fn spec_from_approval(
+    approval: &nightly_domain::ApprovalRecord,
+) -> Result<TofuResourceSpec, QueueError> {
+    let p = &approval.normalized_params;
+    let resource_id = approval
+        .resource_id
+        .or_else(|| {
+            p["resource_id"]
+                .as_str()
+                .and_then(|s| Uuid::parse_str(s).ok())
+        })
+        .ok_or_else(|| QueueError::Unapproved("approval sem resource_id".to_string()))?;
+    let project_id = approval
+        .project_id
+        .or_else(|| {
+            p["project_id"]
+                .as_str()
+                .and_then(|s| Uuid::parse_str(s).ok())
+        })
+        .ok_or_else(|| QueueError::Unapproved("approval sem project_id".to_string()))?;
+
+    Ok(TofuResourceSpec {
+        resource_id,
+        tenant_id: approval.tenant_id,
+        project_id,
+        resource_type: p["resource_type"].as_str().unwrap_or("lxc").to_string(),
+        workspace: p["workspace"]
+            .as_str()
+            .unwrap_or(&format!("ws_{}", resource_id.simple()))
+            .to_string(),
+        vmid: p["vmid"].as_i64().unwrap_or_default() as i32,
+        hostname: p["hostname"]
+            .as_str()
+            .unwrap_or("nightly-guest")
+            .to_string(),
+        node: p["node"].as_str().unwrap_or("datacenter01").to_string(),
+        template: p["template"].as_str().unwrap_or_default().to_string(),
+        os_type: p["os_type"].as_str().unwrap_or("debian").to_string(),
+        storage_pool: p["storage_pool"]
+            .as_str()
+            .unwrap_or("local-zfs")
+            .to_string(),
+        bridge: p["bridge"].as_str().unwrap_or("vmbr0").to_string(),
+        ipv4_cidr: p["ipv4_cidr"].as_str().unwrap_or("dhcp").to_string(),
+        cpu_cores: p["cpu_cores"].as_i64().unwrap_or(1) as i32,
+        memory_mib: p["memory_mib"].as_i64().unwrap_or(512),
+        storage_gib: p["storage_gib"].as_i64().unwrap_or(8),
+    })
 }
 
 async fn process_job(job: PlatformJob, deps: Data<WorkerDependencies>) -> Result<(), BoxDynError> {
@@ -132,14 +214,15 @@ async fn process_job(job: PlatformJob, deps: Data<WorkerDependencies>) -> Result
                 },
                 resource_id: None,
                 task_id: Some(task_id),
-                approval_id: None,
+                approval_id: match &job {
+                    PlatformJob::GenerateApprovalPlan { approval_id, .. }
+                    | PlatformJob::ExecuteApprovedAction { approval_id, .. } => Some(*approval_id),
+                    _ => None,
+                },
                 actor_kind: "system",
                 actor_id: "nightly-worker",
-                action: match &job {
-                    PlatformJob::SyncClusterInventory { .. } => "sync_cluster_inventory",
-                    PlatformJob::ValidateQuotaReservation { .. } => "validate_quota_reservation",
-                },
-                policy_decision: "allowed",
+                action: job.action_label(),
+                policy_decision: "error",
                 correlation_id: &task_id.to_string(),
                 payload: serde_json::json!({ "error": msg }),
                 outcome: "failed",
@@ -150,6 +233,26 @@ async fn process_job(job: PlatformJob, deps: Data<WorkerDependencies>) -> Result
     }
 
     Ok(())
+}
+
+/// Hard safety gate: refuses any Proxmox mutation or OpenTofu apply/destroy unless
+/// PostgreSQL confirms a human decision (`status == "approved" && decided_by.is_some()`).
+pub async fn verify_human_approval_guard(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    approval_id: Uuid,
+) -> Result<nightly_domain::ApprovalRecord, QueueError> {
+    let approval = get_approval(pool, tenant_id, approval_id)
+        .await?
+        .ok_or_else(|| QueueError::Unapproved("aprovação não encontrada".to_string()))?;
+
+    if approval.status != "approved" || approval.decided_by.is_none() {
+        return Err(QueueError::Unapproved(format!(
+            "execução bloqueada: status='{}', decided_by={:?}",
+            approval.status, approval.decided_by
+        )));
+    }
+    Ok(approval)
 }
 
 async fn execute_job(job: &PlatformJob, deps: &WorkerDependencies) -> Result<(), QueueError> {
@@ -279,11 +382,237 @@ async fn execute_job(job: &PlatformJob, deps: &WorkerDependencies) -> Result<(),
             )
             .await?;
         }
+        PlatformJob::GenerateApprovalPlan {
+            task_id,
+            tenant_id,
+            approval_id,
+        } => {
+            mark_task_running(
+                &deps.pool,
+                *task_id,
+                *tenant_id,
+                20,
+                "Gerando prévia OpenTofu (tofu plan)...",
+            )
+            .await?;
+
+            let approval = get_approval(&deps.pool, *tenant_id, *approval_id)
+                .await?
+                .ok_or_else(|| QueueError::Unapproved("aprovação não encontrada".to_string()))?;
+            let spec = spec_from_approval(&approval)?;
+
+            let plan_text = deps
+                .tofu
+                .plan(&deps.pool, &deps.proxmox_provision, &spec)
+                .await?;
+            save_approval_plan_output(&deps.pool, *tenant_id, *approval_id, &plan_text).await?;
+
+            let result = serde_json::json!({
+                "approval_id": approval_id,
+                "plan_bytes": plan_text.len(),
+            });
+            mark_task_succeeded(
+                &deps.pool,
+                *task_id,
+                *tenant_id,
+                &result,
+                "Plano OpenTofu salvo na aprovação para revisão humana.",
+            )
+            .await?;
+        }
+        PlatformJob::ExecuteApprovedAction {
+            task_id,
+            tenant_id,
+            approval_id,
+        } => {
+            mark_task_running(
+                &deps.pool,
+                *task_id,
+                *tenant_id,
+                10,
+                "Validando aprovação humana no PostgreSQL...",
+            )
+            .await?;
+
+            let approval =
+                verify_human_approval_guard(&deps.pool, *tenant_id, *approval_id).await?;
+            let spec = spec_from_approval(&approval)?;
+
+            append_task_progress(
+                &deps.pool,
+                *task_id,
+                *tenant_id,
+                35,
+                &format!("Executando '{}' aprovado...", approval.action_name),
+            )
+            .await?;
+
+            let result = match approval.action_name.as_str() {
+                "create_lxc" | "create_vm" | "resize_resource" => {
+                    let apply_res = deps
+                        .tofu
+                        .apply(&deps.pool, &deps.proxmox_provision, &spec)
+                        .await;
+                    match apply_res {
+                        Ok((output, state_json)) => {
+                            if let Some(state) = state_json {
+                                let _ = record_tofu_state_version(
+                                    &deps.pool,
+                                    *tenant_id,
+                                    spec.resource_id,
+                                    &spec.workspace,
+                                    &approval.action_name,
+                                    &state,
+                                )
+                                .await;
+                            }
+                            mark_resource_provisioned(
+                                &deps.pool,
+                                *tenant_id,
+                                spec.resource_id,
+                                approval.reservation_id,
+                                spec.cpu_cores,
+                                spec.memory_mib,
+                                spec.storage_gib,
+                            )
+                            .await?;
+                            let _ = save_approval_plan_output(
+                                &deps.pool,
+                                *tenant_id,
+                                *approval_id,
+                                &output,
+                            )
+                            .await;
+                            serde_json::json!({
+                                "action": approval.action_name,
+                                "resource_id": spec.resource_id,
+                                "vmid": spec.vmid,
+                                "workspace": spec.workspace,
+                            })
+                        }
+                        Err(err) => {
+                            let msg = err.to_string();
+                            let _ = mark_resource_state(
+                                &deps.pool,
+                                *tenant_id,
+                                spec.resource_id,
+                                "failed",
+                                "failed",
+                                Some(&msg),
+                            )
+                            .await;
+                            if approval.action_name != "resize_resource"
+                                && let Some(rid) = approval.reservation_id
+                            {
+                                let _ = release_reservation(&deps.pool, *tenant_id, rid).await;
+                            }
+                            return Err(err.into());
+                        }
+                    }
+                }
+                "start_resource" | "shutdown_resource" | "restart_resource" => {
+                    let (base, upid) = deps
+                        .proxmox_provision
+                        .guest_power_action(
+                            &spec.node,
+                            &spec.resource_type,
+                            spec.vmid,
+                            &approval.action_name,
+                        )
+                        .await?;
+                    append_task_progress(
+                        &deps.pool,
+                        *task_id,
+                        *tenant_id,
+                        70,
+                        &format!("Aguardando conclusão da tarefa Proxmox {upid}..."),
+                    )
+                    .await?;
+                    deps.proxmox_provision
+                        .wait_for_upid(&base, &spec.node, &upid, Duration::from_secs(120))
+                        .await?;
+                    let new_state = match approval.action_name.as_str() {
+                        "shutdown_resource" => "stopped",
+                        _ => "running",
+                    };
+                    mark_resource_state(
+                        &deps.pool,
+                        *tenant_id,
+                        spec.resource_id,
+                        new_state,
+                        new_state,
+                        None,
+                    )
+                    .await?;
+                    serde_json::json!({
+                        "action": approval.action_name,
+                        "resource_id": spec.resource_id,
+                        "vmid": spec.vmid,
+                        "upid": upid,
+                        "state": new_state,
+                    })
+                }
+                "delete_resource" => {
+                    let output = deps
+                        .tofu
+                        .destroy(&deps.pool, &deps.proxmox_provision, &spec)
+                        .await?;
+                    let _ =
+                        save_approval_plan_output(&deps.pool, *tenant_id, *approval_id, &output)
+                            .await;
+                    mark_resource_deleted(&deps.pool, *tenant_id, spec.resource_id).await?;
+                    serde_json::json!({
+                        "action": "delete_resource",
+                        "resource_id": spec.resource_id,
+                        "vmid": spec.vmid,
+                        "deleted": true,
+                    })
+                }
+                other => {
+                    return Err(QueueError::Unapproved(format!(
+                        "ação desconhecida na aprovação: {other}"
+                    )));
+                }
+            };
+
+            mark_task_succeeded(
+                &deps.pool,
+                *task_id,
+                *tenant_id,
+                &result,
+                "Operação aprovada executada com sucesso.",
+            )
+            .await?;
+
+            record_audit_event(
+                &deps.pool,
+                NewAuditEvent {
+                    tenant_id: Some(*tenant_id),
+                    project_id: approval.project_id,
+                    resource_id: approval.resource_id,
+                    task_id: Some(*task_id),
+                    approval_id: Some(*approval_id),
+                    actor_kind: "system",
+                    actor_id: "nightly-worker",
+                    action: &approval.action_name,
+                    policy_decision: "approved_human_executed",
+                    correlation_id: &approval_id.to_string(),
+                    payload: result,
+                    outcome: "succeeded",
+                },
+            )
+            .await?;
+        }
     }
     Ok(())
 }
 
-pub async fn run_worker(pool: PgPool, proxmox: ProxmoxReadOnlyClient) -> Result<(), QueueError> {
+pub async fn run_worker(
+    pool: PgPool,
+    proxmox: ProxmoxReadOnlyClient,
+    proxmox_provision: ProxmoxProvisionClient,
+    tofu: OpenTofuRunner,
+) -> Result<(), QueueError> {
     ApalisPostgresQueue::setup(&pool).await?;
 
     let recovered = recover_stale_tasks(&pool, 15).await?;
@@ -292,7 +621,12 @@ pub async fn run_worker(pool: PgPool, proxmox: ProxmoxReadOnlyClient) -> Result<
     }
 
     let queue = ApalisPostgresQueue::new(&pool);
-    let deps = WorkerDependencies { pool, proxmox };
+    let deps = WorkerDependencies {
+        pool,
+        proxmox,
+        proxmox_provision,
+        tofu,
+    };
 
     tracing::info!(queue = DEFAULT_QUEUE_NAME, "Nightly Apalis worker started");
 
