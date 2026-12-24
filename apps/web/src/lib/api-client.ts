@@ -1,0 +1,134 @@
+import type { components } from "./api-types";
+
+export type HealthResponse = components["schemas"]["HealthResponse"];
+export type AuthConfigResponse = components["schemas"]["AuthConfigResponse"];
+export type MeResponse = components["schemas"]["MeResponse"];
+export type ClusterOverviewDto = components["schemas"]["ClusterOverviewDto"];
+export type ProxmoxNodeDto = components["schemas"]["ProxmoxNodeDto"];
+export type ProxmoxGuestDto = components["schemas"]["ProxmoxGuestDto"];
+export type ProjectDto = components["schemas"]["ProjectDto"];
+export type CreateProjectRequest = components["schemas"]["CreateProjectRequest"];
+export type QuotaSummaryDto = components["schemas"]["QuotaSummaryDto"];
+export type UpdateQuotaRequest = components["schemas"]["UpdateQuotaRequest"];
+export type ReserveQuotaTestRequest = components["schemas"]["ReserveQuotaTestRequest"];
+export type ReserveQuotaTestResponse = components["schemas"]["ReserveQuotaTestResponse"];
+export type TaskDto = components["schemas"]["TaskDto"];
+export type TaskEventDto = components["schemas"]["TaskEventDto"];
+export type AuditEventDto = components["schemas"]["AuditEventDto"];
+export type AiProviderStatusDto = components["schemas"]["AiProviderStatusDto"];
+export type AiChatRequest = components["schemas"]["AiChatRequest"];
+export type AiChatResponse = components["schemas"]["AiChatResponse"];
+export type AiConversationDto = components["schemas"]["AiConversationDto"];
+
+export class ApiClientError extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+let cachedCsrfToken: string | null = null;
+
+export function setCsrfToken(token: string | null) {
+  cachedCsrfToken = token;
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  const method = (init.method || "GET").toUpperCase();
+  if (cachedCsrfToken && !["GET", "HEAD", "OPTIONS"].includes(method)) {
+    headers.set("X-CSRF-Token", cachedCsrfToken);
+  }
+
+  const res = await fetch(path, {
+    ...init,
+    headers,
+    credentials: "include",
+    cache: "no-store",
+  });
+
+  if (res.status === 204) {
+    return undefined as T;
+  }
+
+  const text = await res.text();
+  const data = text ? JSON.parse(text) : null;
+
+  if (!res.ok) {
+    throw new ApiClientError(
+      res.status,
+      data?.code || "http_error",
+      data?.message || `HTTP ${res.status}`,
+    );
+  }
+  return data as T;
+}
+
+export const api = {
+  health: () => request<HealthResponse>("/api/v1/health"),
+  authConfig: () => request<AuthConfigResponse>("/api/v1/auth/config"),
+  me: async () => {
+    const me = await request<MeResponse>("/api/v1/me");
+    setCsrfToken(me.csrf_token);
+    return me;
+  },
+  devLogin: async (email?: string, display_name?: string, role?: string) => {
+    const me = await request<MeResponse>("/api/v1/auth/dev-login", {
+      method: "POST",
+      body: JSON.stringify({ email, display_name, role }),
+    });
+    setCsrfToken(me.csrf_token);
+    return me;
+  },
+  logout: async () => {
+    await request<void>("/api/v1/auth/logout", { method: "POST" });
+    setCsrfToken(null);
+  },
+  clusterOverview: () => request<ClusterOverviewDto>("/api/v1/cluster/overview"),
+  syncCluster: () => request<TaskDto>("/api/v1/cluster/sync", { method: "POST" }),
+  listProjects: () => request<ProjectDto[]>("/api/v1/projects"),
+  createProject: (body: CreateProjectRequest) =>
+    request<ProjectDto>("/api/v1/projects", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  getQuotas: () => request<QuotaSummaryDto>("/api/v1/quotas"),
+  updateQuotas: (body: UpdateQuotaRequest) =>
+    request<QuotaSummaryDto>("/api/v1/admin/quotas", {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  reserveQuotaTest: (projectId: string, body: ReserveQuotaTestRequest) =>
+    request<ReserveQuotaTestResponse>(`/api/v1/projects/${projectId}/quotas/reserve-test`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  listTasks: () => request<TaskDto[]>("/api/v1/tasks"),
+  getTask: (taskId: string) => request<TaskDto>(`/api/v1/tasks/${taskId}`),
+  listAiProviders: () => request<AiProviderStatusDto[]>("/api/v1/ai/providers"),
+  listAiConversations: () => request<AiConversationDto[]>("/api/v1/ai/conversations"),
+  aiChat: (body: AiChatRequest) =>
+    request<AiChatResponse>("/api/v1/ai/chat", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  listAudit: () => request<AuditEventDto[]>("/api/v1/audit"),
+};
+
+export function formatBytes(bytes?: number | null): string {
+  if (bytes == null || !Number.isFinite(bytes)) return "—";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let value = bytes;
+  let i = 0;
+  while (value >= 1024 && i < units.length - 1) {
+    value /= 1024;
+    i += 1;
+  }
+  return `${value.toFixed(value >= 100 || i === 0 ? 0 : 1)} ${units[i]}`;
+}

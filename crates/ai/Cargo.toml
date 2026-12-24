@@ -1,0 +1,26 @@
+[package]
+name = "nightly-ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+chrono.workspace = true
+jsonschema.workspace = true
+nightly-domain.workspace = true
+nightly-infrastructure.workspace = true
+nightly-observability.workspace = true
+nightly-policy.workspace = true
+reqwest.workspace = true
+schemars.workspace = true
+secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

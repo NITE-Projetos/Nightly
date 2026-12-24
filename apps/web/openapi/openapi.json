@@ -1,0 +1,1502 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Nightly PaaS API",
+    "description": "Control plane API for Nightly (nightly.nite.tec.br) — Delivery 1 (Read-Only Proxmox, OIDC Entra ID, Quotas, Tasks, Hybrid AI, Audit).",
+    "license": {
+      "name": "UNLICENSED",
+      "identifier": "UNLICENSED"
+    },
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/api/v1/admin/quotas": {
+      "put": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "admin_quotas_update",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateQuotaRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuotaSummaryDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ai/chat": {
+      "post": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "ai_chat",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AiChatRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiChatResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ai/conversations": {
+      "get": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "ai_conversations_list",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AiConversationDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ai/providers": {
+      "get": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "ai_providers",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AiProviderStatusDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/audit": {
+      "get": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "audit_list",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AuditEventDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/config": {
+      "get": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "auth_config",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthConfigResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/dev-login": {
+      "post": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "dev_login",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DevLoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/logout": {
+      "post": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "logout",
+        "responses": {
+          "204": {
+            "description": ""
+          }
+        }
+      }
+    },
+    "/api/v1/cluster/overview": {
+      "get": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "cluster_overview",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClusterOverviewDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cluster/sync": {
+      "post": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "cluster_sync",
+        "responses": {
+          "202": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/health": {
+      "get": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "health",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/me": {
+      "get": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "me",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects": {
+      "get": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "projects_list",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProjectDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "projects_create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateProjectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}": {
+      "get": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "projects_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "description": "Internal project UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/projects/{project_id}/quotas/reserve-test": {
+      "post": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "quotas_reserve_test",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReserveQuotaTestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReserveQuotaTestResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/quotas": {
+      "get": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "quotas_get",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuotaSummaryDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tasks": {
+      "get": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "tasks_list",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TaskDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tasks/{task_id}": {
+      "get": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "tasks_get",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AiChatRequest": {
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "properties": {
+          "conversation_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "message": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AiChatResponse": {
+        "type": "object",
+        "required": [
+          "conversation_id",
+          "provider_used",
+          "model_used",
+          "assistant_message",
+          "tool_calls"
+        ],
+        "properties": {
+          "assistant_message": {
+            "type": "string"
+          },
+          "conversation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "model_used": {
+            "type": "string"
+          },
+          "provider_used": {
+            "type": "string"
+          },
+          "tool_calls": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AiToolCallDto"
+            }
+          }
+        }
+      },
+      "AiConversationDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "provider",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AiProviderStatusDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "model",
+          "local",
+          "configured"
+        ],
+        "properties": {
+          "configured": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "local": {
+            "type": "boolean"
+          },
+          "model": {
+            "type": "string"
+          }
+        }
+      },
+      "AiToolCallDto": {
+        "type": "object",
+        "required": [
+          "tool_name",
+          "normalized_args",
+          "risk_level",
+          "policy_decision",
+          "result_summary"
+        ],
+        "properties": {
+          "normalized_args": {},
+          "policy_decision": {
+            "type": "string"
+          },
+          "result_summary": {},
+          "risk_level": {
+            "type": "string"
+          },
+          "tool_name": {
+            "type": "string"
+          }
+        }
+      },
+      "AuditEventDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "actor_kind",
+          "actor_id",
+          "action",
+          "policy_decision",
+          "correlation_id",
+          "payload",
+          "outcome",
+          "created_at"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "actor_id": {
+            "type": "string"
+          },
+          "actor_kind": {
+            "type": "string"
+          },
+          "correlation_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "payload": {},
+          "policy_decision": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "task_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "tenant_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "AuthConfigResponse": {
+        "type": "object",
+        "required": [
+          "platform_name",
+          "domain",
+          "oidc_configured",
+          "oidc_provider",
+          "dev_login_enabled"
+        ],
+        "properties": {
+          "dev_login_enabled": {
+            "type": "boolean"
+          },
+          "domain": {
+            "type": "string"
+          },
+          "oidc_configured": {
+            "type": "boolean"
+          },
+          "oidc_provider": {
+            "type": "string"
+          },
+          "platform_name": {
+            "type": "string"
+          }
+        }
+      },
+      "ClusterOverviewDto": {
+        "type": "object",
+        "required": [
+          "status",
+          "read_only_mode",
+          "configured_endpoints",
+          "nodes",
+          "storages",
+          "guests",
+          "collected_at"
+        ],
+        "properties": {
+          "active_endpoint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cluster_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "collected_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "configured_endpoints": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "guests": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProxmoxGuestDto"
+            }
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProxmoxNodeDto"
+            }
+          },
+          "pve_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "quorate": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "read_only_mode": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string"
+          },
+          "storages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProxmoxStorageDto"
+            }
+          }
+        }
+      },
+      "CreateProjectRequest": {
+        "type": "object",
+        "required": [
+          "name",
+          "slug"
+        ],
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
+      },
+      "DevLoginRequest": {
+        "type": "object",
+        "properties": {
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "role": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "HealthResponse": {
+        "type": "object",
+        "required": [
+          "status",
+          "service",
+          "database_ok",
+          "proxmox_status",
+          "timestamp"
+        ],
+        "properties": {
+          "database_ok": {
+            "type": "boolean"
+          },
+          "proxmox_status": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "MeResponse": {
+        "type": "object",
+        "required": [
+          "user_id",
+          "email",
+          "display_name",
+          "tenant_id",
+          "tenant_slug",
+          "tenant_name",
+          "role",
+          "csrf_token"
+        ],
+        "properties": {
+          "csrf_token": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "tenant_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "tenant_name": {
+            "type": "string"
+          },
+          "tenant_slug": {
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "ProjectDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "tenant_id",
+          "slug",
+          "name",
+          "description",
+          "status",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "description": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "tenant_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ProxmoxGuestDto": {
+        "type": "object",
+        "required": [
+          "vmid",
+          "name",
+          "node",
+          "resource_type",
+          "status"
+        ],
+        "properties": {
+          "cpu_usage_pct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "disk_total_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "max_cpu": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "memory_total_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "memory_used_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "node": {
+            "type": "string"
+          },
+          "resource_type": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "uptime_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "vmid": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "ProxmoxNodeDto": {
+        "type": "object",
+        "required": [
+          "name",
+          "status",
+          "online"
+        ],
+        "properties": {
+          "cpu_cores": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "cpu_usage_pct": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "ip_hint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "memory_total_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "memory_used_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "name": {
+            "type": "string"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string"
+          },
+          "uptime_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "ProxmoxStorageDto": {
+        "type": "object",
+        "required": [
+          "storage",
+          "node",
+          "status"
+        ],
+        "properties": {
+          "node": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "storage": {
+            "type": "string"
+          },
+          "storage_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "total_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "used_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          }
+        }
+      },
+      "QuotaLimitsDto": {
+        "type": "object",
+        "required": [
+          "max_cpu_cores",
+          "max_memory_mib",
+          "max_storage_gib",
+          "max_vms",
+          "max_lxcs",
+          "warn_threshold_pct",
+          "critical_threshold_pct"
+        ],
+        "properties": {
+          "critical_threshold_pct": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "max_applications": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "max_cpu_cores": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "max_lxcs": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "max_memory_mib": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "max_storage_gib": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "max_vms": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "warn_threshold_pct": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "QuotaSummaryDto": {
+        "type": "object",
+        "required": [
+          "tenant_id",
+          "limits",
+          "allocated",
+          "reserved",
+          "is_placeholder",
+          "note",
+          "updated_at"
+        ],
+        "properties": {
+          "allocated": {
+            "$ref": "#/components/schemas/QuotaUsageDto"
+          },
+          "is_placeholder": {
+            "type": "boolean"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/QuotaLimitsDto"
+          },
+          "note": {
+            "type": "string"
+          },
+          "reserved": {
+            "$ref": "#/components/schemas/QuotaUsageDto"
+          },
+          "tenant_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "QuotaUsageDto": {
+        "type": "object",
+        "required": [
+          "cpu_cores",
+          "memory_mib",
+          "storage_gib",
+          "vms",
+          "lxcs"
+        ],
+        "properties": {
+          "cpu_cores": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "lxcs": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "memory_mib": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "storage_gib": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "vms": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "ReserveQuotaTestRequest": {
+        "type": "object",
+        "required": [
+          "resource_type",
+          "cpu_cores",
+          "memory_mib",
+          "storage_gib"
+        ],
+        "properties": {
+          "cpu_cores": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "idempotency_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "memory_mib": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "resource_type": {
+            "type": "string"
+          },
+          "storage_gib": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "ReserveQuotaTestResponse": {
+        "type": "object",
+        "required": [
+          "reservation_id",
+          "task"
+        ],
+        "properties": {
+          "reservation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "task": {
+            "$ref": "#/components/schemas/TaskDto"
+          }
+        }
+      },
+      "TaskDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "tenant_id",
+          "task_type",
+          "status",
+          "idempotency_key",
+          "progress_pct",
+          "attempts",
+          "max_attempts",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "attempts": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "error_message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "idempotency_key": {
+            "type": "string"
+          },
+          "max_attempts": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "progress_pct": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "result": {},
+          "status": {
+            "type": "string"
+          },
+          "task_type": {
+            "type": "string"
+          },
+          "tenant_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "TaskEventDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "task_id",
+          "status",
+          "progress_pct",
+          "message",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "message": {
+            "type": "string"
+          },
+          "progress_pct": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "status": {
+            "type": "string"
+          },
+          "task_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "UpdateQuotaRequest": {
+        "type": "object",
+        "required": [
+          "max_cpu_cores",
+          "max_memory_mib",
+          "max_storage_gib",
+          "max_vms",
+          "max_lxcs",
+          "warn_threshold_pct",
+          "critical_threshold_pct"
+        ],
+        "properties": {
+          "critical_threshold_pct": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "max_cpu_cores": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "max_lxcs": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "max_memory_mib": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "max_storage_gib": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "max_vms": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "note": {
+            "type": "string"
+          },
+          "warn_threshold_pct": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      }
+    }
+  }
+}

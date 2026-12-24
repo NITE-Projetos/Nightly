@@ -1,0 +1,22 @@
+[package]
+name = "nightly-application"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+nightly-ai.workspace = true
+nightly-domain.workspace = true
+nightly-infrastructure.workspace = true
+nightly-observability.workspace = true
+nightly-policy.workspace = true
+nightly-queue.workspace = true
+secrecy.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true

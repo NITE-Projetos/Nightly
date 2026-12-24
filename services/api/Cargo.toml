@@ -1,0 +1,40 @@
+[package]
+name = "nightly-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nightly-api"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+axum-extra.workspace = true
+base64.workspace = true
+chrono.workspace = true
+dotenvy.workspace = true
+futures.workspace = true
+jsonwebtoken.workspace = true
+nightly-ai.workspace = true
+nightly-api-contract.workspace = true
+nightly-application.workspace = true
+nightly-domain.workspace = true
+nightly-infrastructure.workspace = true
+nightly-observability.workspace = true
+nightly-policy.workspace = true
+nightly-queue.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+url.workspace = true
+utoipa.workspace = true
+uuid.workspace = true

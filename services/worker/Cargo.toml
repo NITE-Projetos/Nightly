@@ -1,0 +1,22 @@
+[package]
+name = "nightly-worker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "nightly-worker"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+dotenvy.workspace = true
+nightly-application.workspace = true
+nightly-infrastructure.workspace = true
+nightly-observability.workspace = true
+nightly-queue.workspace = true
+secrecy.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true

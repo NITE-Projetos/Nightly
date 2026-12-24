@@ -1,0 +1,27 @@
+# Build artifacts
+/target
+**/node_modules
+**/.next
+**/out
+**/*.tsbuildinfo
+
+# Local secrets & environment
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Local development state (user-space postgres, local pnpm shim, logs)
+.dev/
+
+# IaC state & caches
+*.tfstate
+*.tfstate.*
+.terraform/
+*.tfvars
+!*.tfvars.example
+
+# OS & editor
+.DS_Store
+Thumbs.db
+*.log

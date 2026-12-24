@@ -1,0 +1,165 @@
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use nightly_ai::{AiOrchestrator, providers::AiProvidersConfig};
+use nightly_infrastructure::{ProxmoxConfig, ProxmoxReadOnlyClient};
+use secrecy::SecretString;
+use url::Url;
+use uuid::Uuid;
+
+#[derive(Debug, Clone)]
+pub struct EntraOidcConfig {
+    pub tenant_id: String,
+    pub client_id: String,
+    pub client_secret: Option<SecretString>,
+    pub redirect_uri: String,
+}
+
+impl EntraOidcConfig {
+    pub fn is_configured(&self) -> bool {
+        !self.tenant_id.trim().is_empty()
+            && !self.client_id.trim().is_empty()
+            && !self.redirect_uri.trim().is_empty()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct AppConfig {
+    pub app_env: String,
+    pub api_bind: SocketAddr,
+    pub frontend_origin: String,
+    pub database_url: String,
+    pub json_logs: bool,
+    pub dev_auth_bypass: bool,
+    pub bootstrap_admin_email: String,
+    pub session_ttl_hours: i64,
+    pub entra: EntraOidcConfig,
+    pub proxmox: ProxmoxConfig,
+    pub ai: AiProvidersConfig,
+}
+
+impl AppConfig {
+    pub fn from_env() -> Result<Self> {
+        let app_env = env_or("APP_ENV", "development");
+        let api_bind: SocketAddr = env_or("API_BIND", "127.0.0.1:3001")
+            .parse()
+            .context("invalid API_BIND socket address")?;
+        let frontend_origin = env_or("FRONTEND_ORIGIN", "http://localhost:3000");
+        let database_url = env_or("DATABASE_URL", "postgres://nightly@127.0.0.1:5433/nightly");
+        let json_logs = env_bool("JSON_LOGS", false);
+        let dev_auth_bypass = env_bool("NIGHTLY_DEV_AUTH_BYPASS", false);
+        let bootstrap_admin_email = env_or("BOOTSTRAP_ADMIN_EMAIL", "admin@nite.tec.br");
+        let session_ttl_hours = env_or("SESSION_TTL_HOURS", "24")
+            .parse::<i64>()
+            .unwrap_or(24)
+            .clamp(1, 168);
+
+        let proxmox_urls_raw = env_or(
+            "PROXMOX_URLS",
+            "https://10.77.0.1:8006,https://10.77.0.2:8006",
+        );
+        let urls = proxmox_urls_raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| Url::parse(s).with_context(|| format!("invalid PROXMOX_URLS entry: {s}")))
+            .collect::<Result<Vec<_>>>()?;
+
+        let proxmox_timeout_secs = env_or("PROXMOX_TIMEOUT_SECS", "5")
+            .parse::<u64>()
+            .unwrap_or(5)
+            .clamp(1, 30);
+
+        let proxmox = ProxmoxConfig {
+            urls,
+            api_token_id: env_opt("PROXMOX_API_TOKEN_ID"),
+            api_token_secret: env_opt("PROXMOX_API_TOKEN_SECRET").map(SecretString::from),
+            ca_cert_path: env_opt("PROXMOX_CA_CERT_PATH").map(PathBuf::from),
+            insecure_skip_tls_verify: env_bool("PROXMOX_INSECURE_SKIP_TLS_VERIFY", true),
+            timeout: Duration::from_secs(proxmox_timeout_secs),
+            app_env: app_env.clone(),
+        };
+
+        let entra = EntraOidcConfig {
+            tenant_id: env_or("ENTRA_TENANT_ID", ""),
+            client_id: env_or("ENTRA_CLIENT_ID", ""),
+            client_secret: env_opt("ENTRA_CLIENT_SECRET").map(SecretString::from),
+            redirect_uri: env_or(
+                "ENTRA_REDIRECT_URI",
+                "http://localhost:3001/api/v1/auth/oidc/callback",
+            ),
+        };
+
+        let ai = AiProvidersConfig {
+            routing_mode: env_or("AI_ROUTING_MODE", "external-first"),
+            ollama_base_url: env_or("OLLAMA_BASE_URL", "http://127.0.0.1:11434"),
+            ollama_model: env_or("OLLAMA_MODEL", "llama3.1:8b"),
+            gemini_api_key: env_opt("GEMINI_API_KEY").map(SecretString::from),
+            gemini_model: env_or("GEMINI_MODEL", "gemini-2.5-flash"),
+            openai_api_key: env_opt("OPENAI_API_KEY").map(SecretString::from),
+            openai_base_url: env_or("OPENAI_BASE_URL", "https://api.openai.com/v1"),
+            openai_model: env_or("OPENAI_MODEL", "gpt-4o-mini"),
+            anthropic_api_key: env_opt("ANTHROPIC_API_KEY").map(SecretString::from),
+            anthropic_model: env_or("ANTHROPIC_MODEL", "claude-3-5-sonnet-latest"),
+        };
+
+        Ok(Self {
+            app_env,
+            api_bind,
+            frontend_origin,
+            database_url,
+            json_logs,
+            dev_auth_bypass,
+            bootstrap_admin_email,
+            session_ttl_hours,
+            entra,
+            proxmox,
+            ai,
+        })
+    }
+
+    pub fn is_production(&self) -> bool {
+        self.app_env.eq_ignore_ascii_case("production")
+    }
+
+    /// Strict runtime gate for development login bypass: requires APP_ENV=development,
+    /// NIGHTLY_DEV_AUTH_BYPASS=true, and loopback bind address.
+    pub fn is_dev_login_enabled(&self) -> bool {
+        self.app_env.eq_ignore_ascii_case("development")
+            && self.dev_auth_bypass
+            && self.api_bind.ip().is_loopback()
+    }
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    pub config: AppConfig,
+    pub pool: sqlx::PgPool,
+    pub default_tenant_id: Uuid,
+    pub proxmox: ProxmoxReadOnlyClient,
+    pub queue: nightly_queue::ApalisPostgresQueue,
+    pub ai: AiOrchestrator,
+}
+
+fn env_or(key: &str, default: &str) -> String {
+    std::env::var(key)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| default.to_string())
+}
+
+fn env_opt(key: &str) -> Option<String> {
+    std::env::var(key).ok().filter(|v| !v.trim().is_empty())
+}
+
+fn env_bool(key: &str, default: bool) -> bool {
+    match std::env::var(key) {
+        Ok(v) => matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        ),
+        Err(_) => default,
+    }
+}

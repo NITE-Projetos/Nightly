@@ -1,0 +1,95 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --nite-background: #09090a;
+  --nite-section: #0d111c;
+  --nite-surface: rgba(24, 25, 28, 0.88);
+  --nite-surface-focus: rgba(24, 25, 28, 0.96);
+  --nite-surface-subtle: rgba(255, 255, 255, 0.04);
+  --nite-brand-primary: #2563eb;
+  --nite-brand-accent: #38bdf8;
+  --nite-brand-glow: rgba(56, 189, 248, 0.22);
+  --nite-brand-soft: rgba(37, 99, 235, 0.12);
+  --nite-text-primary: #f0f0f0;
+  --nite-text-secondary: #a1a4a5;
+  --nite-text-muted: #878d8f;
+  --nite-icon-muted: #70757e;
+  --nite-border-subtle: rgba(176, 199, 217, 0.15);
+  --nite-border-strong: rgba(217, 237, 254, 0.26);
+  --nite-status-draft: #94a3b8;
+  --nite-status-progress: #38bdf8;
+  --nite-status-validated: #a78bfa;
+  --nite-status-done: #34d399;
+  --nite-status-warning: #fbbf24;
+  --nite-status-error: #fb7185;
+  --radius: 0.5rem;
+}
+
+@theme inline {
+  --font-sans: var(--font-geist), "Bahnschrift", "Segoe UI", sans-serif;
+  --font-heading: var(--font-sora), "Bahnschrift", "Segoe UI", sans-serif;
+  --font-mono: var(--font-geist-mono), "Cascadia Mono", "Consolas", monospace;
+}
+
+html,
+body {
+  background-color: var(--nite-background);
+  color: var(--nite-text-primary);
+  min-height: 100%;
+}
+
+body {
+  background-image:
+    radial-gradient(circle at 75% 8%, rgba(56, 189, 248, 0.12), transparent 34%),
+    linear-gradient(180deg, rgba(13, 17, 28, 0.55) 0%, rgba(9, 9, 10, 0) 40%);
+  background-attachment: fixed;
+}
+
+::selection {
+  background: var(--nite-brand-glow);
+  color: #ffffff;
+}
+
+.nite-card {
+  background: var(--nite-surface);
+  border: 1px solid var(--nite-border-subtle);
+  border-radius: var(--radius);
+}
+
+.nite-card:hover {
+  border-color: var(--nite-border-strong);
+}
+
+.nite-metal-text {
+  background: linear-gradient(to right bottom, #f0f0f0 28%, #a1a4a5 72%, #38bdf8 118%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.nite-btn-primary {
+  background: var(--nite-brand-primary);
+  color: #ffffff;
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  border-radius: var(--radius);
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.nite-btn-primary:hover:not(:disabled) {
+  background: #1d4ed8;
+  border-color: var(--nite-brand-accent);
+}
+
+.nite-btn-ghost {
+  background: var(--nite-surface-subtle);
+  color: var(--nite-text-primary);
+  border: 1px solid var(--nite-border-subtle);
+  border-radius: var(--radius);
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.nite-btn-ghost:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: var(--nite-border-strong);
+}
