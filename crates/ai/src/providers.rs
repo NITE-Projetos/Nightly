@@ -19,6 +19,8 @@ pub struct ToolCallRequest {
     pub id: String,
     pub name: String,
     pub arguments: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thought_signature: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -101,6 +103,96 @@ impl GeminiProvider {
     }
 }
 
+fn sanitize_gemini_json_schema(schema: &Value) -> Value {
+    let mut cleaned = schema.clone();
+    if let Some(obj) = cleaned.as_object_mut() {
+        obj.remove("$schema");
+    }
+    cleaned
+}
+
+fn build_gemini_request_body(
+    system_prompt: &str,
+    messages: &[ChatMessage],
+    tools: &[ToolDefinition],
+) -> Value {
+    let mut contents: Vec<Value> = Vec::new();
+    let mut pending_tool_parts: Vec<Value> = Vec::new();
+
+    for m in messages {
+        match m {
+            ChatMessage::ToolResult {
+                tool_name, content, ..
+            } => {
+                pending_tool_parts.push(serde_json::json!({
+                    "functionResponse": {
+                        "name": tool_name,
+                        "response": { "observed_data": redact_secrets(content) }
+                    }
+                }));
+            }
+            other => {
+                if !pending_tool_parts.is_empty() {
+                    contents.push(serde_json::json!({
+                        "role": "user",
+                        "parts": std::mem::take(&mut pending_tool_parts),
+                    }));
+                }
+                match other {
+                    ChatMessage::User { content } => contents.push(serde_json::json!({
+                        "role": "user",
+                        "parts": [{ "text": redact_secrets(content) }]
+                    })),
+                    ChatMessage::Assistant {
+                        content,
+                        tool_calls,
+                    } => {
+                        let mut parts = Vec::new();
+                        if let Some(txt) = content {
+                            parts.push(serde_json::json!({ "text": redact_secrets(txt) }));
+                        }
+                        for tc in tool_calls {
+                            let mut part = serde_json::json!({
+                                "functionCall": { "name": tc.name, "args": tc.arguments }
+                            });
+                            if let Some(sig) = &tc.thought_signature {
+                                part["thoughtSignature"] = Value::String(sig.clone());
+                            }
+                            parts.push(part);
+                        }
+                        contents.push(serde_json::json!({ "role": "model", "parts": parts }));
+                    }
+                    ChatMessage::ToolResult { .. } => unreachable!(),
+                }
+            }
+        }
+    }
+
+    if !pending_tool_parts.is_empty() {
+        contents.push(serde_json::json!({
+            "role": "user",
+            "parts": pending_tool_parts,
+        }));
+    }
+
+    let declarations: Vec<Value> = tools
+        .iter()
+        .map(|t| {
+            serde_json::json!({
+                "name": t.name,
+                "description": t.description,
+                "parametersJsonSchema": sanitize_gemini_json_schema(&t.parameters_schema),
+            })
+        })
+        .collect();
+
+    serde_json::json!({
+        "system_instruction": { "parts": [{ "text": system_prompt }] },
+        "contents": contents,
+        "tools": [{ "function_declarations": declarations }],
+    })
+}
+
 #[async_trait]
 impl ModelProvider for GeminiProvider {
     fn id(&self) -> &'static str {
@@ -135,58 +227,7 @@ impl ModelProvider for GeminiProvider {
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| AiError::ProviderUnconfigured("gemini".to_string()))?;
 
-        let contents: Vec<Value> = messages
-            .iter()
-            .map(|m| match m {
-                ChatMessage::User { content } => serde_json::json!({
-                    "role": "user",
-                    "parts": [{ "text": redact_secrets(content) }]
-                }),
-                ChatMessage::Assistant {
-                    content,
-                    tool_calls,
-                } => {
-                    let mut parts = Vec::new();
-                    if let Some(txt) = content {
-                        parts.push(serde_json::json!({ "text": redact_secrets(txt) }));
-                    }
-                    for tc in tool_calls {
-                        parts.push(serde_json::json!({
-                            "functionCall": { "name": tc.name, "args": tc.arguments }
-                        }));
-                    }
-                    serde_json::json!({ "role": "model", "parts": parts })
-                }
-                ChatMessage::ToolResult {
-                    tool_name, content, ..
-                } => serde_json::json!({
-                    "role": "user",
-                    "parts": [{
-                        "functionResponse": {
-                            "name": tool_name,
-                            "response": { "observed_data": redact_secrets(content) }
-                        }
-                    }]
-                }),
-            })
-            .collect();
-
-        let declarations: Vec<Value> = tools
-            .iter()
-            .map(|t| {
-                serde_json::json!({
-                    "name": t.name,
-                    "description": t.description,
-                    "parameters": t.parameters_schema,
-                })
-            })
-            .collect();
-
-        let body = serde_json::json!({
-            "system_instruction": { "parts": [{ "text": system_prompt }] },
-            "contents": contents,
-            "tools": [{ "function_declarations": declarations }],
-        });
+        let body = build_gemini_request_body(system_prompt, messages, tools);
 
         let url = format!(
             "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent",
@@ -223,12 +264,17 @@ impl ModelProvider for GeminiProvider {
         let mut text_parts = Vec::new();
         let mut tool_calls = Vec::new();
         for (idx, part) in parts.iter().enumerate() {
-            if let Some(t) = part["text"].as_str() {
+            let is_thought = part["thought"].as_bool().unwrap_or(false);
+            if !is_thought && let Some(t) = part["text"].as_str() {
                 text_parts.push(t.to_string());
             }
             if let Some(fc) = part.get("functionCall")
                 && let Some(name) = fc["name"].as_str()
             {
+                let thought_signature = part
+                    .get("thoughtSignature")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
                 tool_calls.push(ToolCallRequest {
                     id: format!("gemini-{idx}"),
                     name: name.to_string(),
@@ -236,6 +282,7 @@ impl ModelProvider for GeminiProvider {
                         .get("args")
                         .cloned()
                         .unwrap_or_else(|| serde_json::json!({})),
+                    thought_signature,
                 });
             }
         }
@@ -417,6 +464,7 @@ impl ModelProvider for OpenAiProvider {
                         id,
                         name,
                         arguments,
+                        thought_signature: None,
                     });
                 }
             }
@@ -583,6 +631,7 @@ impl ModelProvider for AnthropicProvider {
                                     .get("input")
                                     .cloned()
                                     .unwrap_or_else(|| serde_json::json!({})),
+                                thought_signature: None,
                             });
                         }
                     }
@@ -740,6 +789,7 @@ impl ModelProvider for OllamaProvider {
                             .get("arguments")
                             .cloned()
                             .unwrap_or_else(|| serde_json::json!({})),
+                        thought_signature: None,
                     });
                 }
             }
@@ -751,5 +801,85 @@ impl ModelProvider for OllamaProvider {
             text,
             tool_calls,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gemini_request_uses_parameters_json_schema_coalesces_tool_results_and_keeps_thought_signature()
+     {
+        let tools = vec![ToolDefinition {
+            name: "get_task_status".to_string(),
+            description: "Get task status".to_string(),
+            parameters_schema: serde_json::json!({
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "object",
+                "properties": { "task_id": { "type": "string", "format": "uuid" } },
+                "additionalProperties": false,
+                "required": ["task_id"]
+            }),
+        }];
+
+        let messages = vec![
+            ChatMessage::User {
+                content: "Check cluster and quotas".to_string(),
+            },
+            ChatMessage::Assistant {
+                content: None,
+                tool_calls: vec![
+                    ToolCallRequest {
+                        id: "gemini-0".to_string(),
+                        name: "get_cluster_status".to_string(),
+                        arguments: serde_json::json!({}),
+                        thought_signature: Some("sig123".to_string()),
+                    },
+                    ToolCallRequest {
+                        id: "gemini-1".to_string(),
+                        name: "get_quota_summary".to_string(),
+                        arguments: serde_json::json!({}),
+                        thought_signature: None,
+                    },
+                ],
+            },
+            ChatMessage::ToolResult {
+                call_id: "gemini-0".to_string(),
+                tool_name: "get_cluster_status".to_string(),
+                content: "<observed_data>ok</observed_data>".to_string(),
+            },
+            ChatMessage::ToolResult {
+                call_id: "gemini-1".to_string(),
+                tool_name: "get_quota_summary".to_string(),
+                content: "<observed_data>8</observed_data>".to_string(),
+            },
+        ];
+
+        let body = build_gemini_request_body("system", &messages, &tools);
+
+        let decl = &body["tools"][0]["function_declarations"][0];
+        assert!(decl.get("parameters").is_none());
+        let schema = &decl["parametersJsonSchema"];
+        assert!(schema.is_object());
+        assert!(schema.get("$schema").is_none());
+        assert_eq!(schema["additionalProperties"], false);
+
+        let contents = body["contents"].as_array().expect("contents array");
+        assert_eq!(contents.len(), 3, "user -> model -> single coalesced user");
+        assert_eq!(contents[0]["role"], "user");
+        assert_eq!(contents[1]["role"], "model");
+        assert_eq!(contents[1]["parts"][0]["thoughtSignature"], "sig123");
+        assert_eq!(contents[2]["role"], "user");
+        let response_parts = contents[2]["parts"].as_array().expect("parts array");
+        assert_eq!(response_parts.len(), 2);
+        assert_eq!(
+            response_parts[0]["functionResponse"]["name"],
+            "get_cluster_status"
+        );
+        assert_eq!(
+            response_parts[1]["functionResponse"]["name"],
+            "get_quota_summary"
+        );
     }
 }
