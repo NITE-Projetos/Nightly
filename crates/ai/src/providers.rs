@@ -111,6 +111,21 @@ fn sanitize_gemini_json_schema(schema: &Value) -> Value {
     cleaned
 }
 
+fn sanitize_openai_parameters_schema(raw: &Value) -> Value {
+    let mut cleaned = raw.clone();
+    if let Some(obj) = cleaned.as_object_mut() {
+        obj.remove("$schema");
+        let is_object = obj
+            .get("type")
+            .and_then(|v| v.as_str())
+            .is_some_and(|t| t == "object");
+        if is_object && !obj.contains_key("properties") {
+            obj.insert("properties".to_string(), serde_json::json!({}));
+        }
+    }
+    cleaned
+}
+
 fn build_gemini_request_body(
     system_prompt: &str,
     messages: &[ChatMessage],
@@ -412,7 +427,7 @@ impl ModelProvider for OpenAiProvider {
                     "function": {
                         "name": t.name,
                         "description": t.description,
-                        "parameters": t.parameters_schema,
+                        "parameters": sanitize_openai_parameters_schema(&t.parameters_schema),
                     }
                 })
             })
@@ -740,7 +755,7 @@ impl ModelProvider for OllamaProvider {
                     "function": {
                         "name": t.name,
                         "description": t.description,
-                        "parameters": t.parameters_schema,
+                        "parameters": sanitize_openai_parameters_schema(&t.parameters_schema),
                     }
                 })
             })
@@ -880,6 +895,37 @@ mod tests {
         assert_eq!(
             response_parts[1]["functionResponse"]["name"],
             "get_quota_summary"
+        );
+    }
+
+    #[test]
+    fn openai_parameters_schema_strips_meta_and_ensures_properties_object() {
+        let empty_args = serde_json::json!({
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "title": "EmptyArgs",
+            "type": "object",
+            "additionalProperties": false
+        });
+        let sanitized_empty = sanitize_openai_parameters_schema(&empty_args);
+        assert!(sanitized_empty.get("$schema").is_none());
+        assert_eq!(sanitized_empty["type"], "object");
+        assert_eq!(sanitized_empty["properties"], serde_json::json!({}));
+
+        let create_args = serde_json::json!({
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "title": "CreateResourceArgs",
+            "type": "object",
+            "properties": {
+                "hostname": { "type": "string" }
+            },
+            "required": ["hostname"]
+        });
+        let sanitized_create = sanitize_openai_parameters_schema(&create_args);
+        assert!(sanitized_create.get("$schema").is_none());
+        assert_eq!(sanitized_create["properties"]["hostname"]["type"], "string");
+        assert_eq!(
+            sanitized_create["required"],
+            serde_json::json!(["hostname"])
         );
     }
 }

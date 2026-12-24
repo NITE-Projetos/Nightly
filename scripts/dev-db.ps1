@@ -50,7 +50,7 @@ if ($DbUrl -notmatch ":5433/") {
 
 $DevDir = Join-Path $RepoRoot ".dev"
 $PgData = Join-Path $DevDir "pgdata"
-$PgLog = Join-Path $DevDir "postgres.log"
+$PgLog = Join-Path $DevDir "postgres-5433.log"
 New-Item -ItemType Directory -Force -Path $DevDir | Out-Null
 
 if (-not (Test-Path (Join-Path $PgData "PG_VERSION"))) {
@@ -61,20 +61,45 @@ if (-not (Test-Path (Join-Path $PgData "PG_VERSION"))) {
     }
 }
 
-$PgStatus = & $PgCtl -D $PgData status 2>&1
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "[dev-db] Starting user-space PostgreSQL 18 on 127.0.0.1:5433..."
-    & $PgCtl -D $PgData -l $PgLog -o "-p 5433 -h 127.0.0.1" start
+$PortListener = Get-NetTCPConnection -LocalPort 5433 -State Listen -ErrorAction SilentlyContinue |
+    Select-Object -First 1
+if ($PortListener) {
+    & (Join-Path $PgBin "pg_isready.exe") -h 127.0.0.1 -p 5433 -t 2 1>$null 2>$null
     if ($LASTEXITCODE -ne 0) {
-        throw "pg_ctl start failed with exit code $LASTEXITCODE. See $PgLog"
+        throw "[dev-db] Port 5433 is held by PID $($PortListener.OwningProcess), but PostgreSQL is not responding. No process was stopped. Inspect that process or restart the stale local PostgreSQL instance, then retry."
     }
 }
 
-# Wait briefly for readiness
+$PgStatus = & $PgCtl -D $PgData status 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[dev-db] Starting user-space PostgreSQL 18 on 127.0.0.1:5433..."
+    & $PgCtl -D $PgData -l $PgLog -o "-p 5433 -h 127.0.0.1" -w -t 30 start
+    $PgCtlExitCode = $LASTEXITCODE
+    if ($PgCtlExitCode -ne 0) {
+        $listener = Get-NetTCPConnection -LocalPort 5433 -State Listen -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+        if ($listener) {
+            & (Join-Path $PgBin "pg_isready.exe") -h 127.0.0.1 -p 5433 -t 2 1>$null 2>$null
+            if ($LASTEXITCODE -ne 0) {
+                throw "[dev-db] Port 5433 is held by PID $($listener.OwningProcess), but PostgreSQL is not responding. No process was stopped. Inspect that process or restart the stale local PostgreSQL instance, then retry. See $PgLog"
+            }
+        }
+        throw "pg_ctl start failed with exit code $PgCtlExitCode. See $PgLog"
+    }
+}
+
+$DbReady = $false
+# Wait for readiness instead of allowing API/worker to start against a dead database.
 for ($i = 0; $i -lt 15; $i++) {
     & $Psql "postgres://nightly@127.0.0.1:5433/postgres" -w -c "SELECT 1;" 1>$null 2>$null
-    if ($LASTEXITCODE -eq 0) { break }
-    Start-Sleep -Milliseconds 300
+    if ($LASTEXITCODE -eq 0) {
+        $DbReady = $true
+        break
+    }
+    Start-Sleep -Seconds 1
+}
+if (-not $DbReady) {
+    throw "[dev-db] PostgreSQL did not become ready on 127.0.0.1:5433. See $PgLog"
 }
 
 foreach ($db in @("nightly", "nightly_test")) {

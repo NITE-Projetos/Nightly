@@ -49,7 +49,7 @@ export default function AiPage() {
       <div className="mb-5 flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="font-mono text-xs uppercase tracking-widest text-[var(--nite-brand-accent)]">
-            Assistente Híbrido · Somente-Leitura
+            Assistente Híbrido · Propostas com Aprovação Humana
           </p>
           <h1 className="nite-metal-text font-heading text-3xl font-bold">IA Operacional</h1>
         </div>

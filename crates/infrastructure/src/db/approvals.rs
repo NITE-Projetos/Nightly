@@ -122,6 +122,12 @@ pub async fn create_plan_task(
         ))
         .into());
     }
+    sqlx::query("UPDATE approvals SET plan_output = NULL WHERE id = $1 AND tenant_id = $2")
+        .bind(approval_id)
+        .bind(tenant_id)
+        .execute(&mut *tx)
+        .await?;
+
     let project_id: Option<Uuid> = approval.get("project_id");
     let key = format!("approval-plan-{approval_id}-{}", Uuid::new_v4());
     let row = insert_task_in_tx(
@@ -175,6 +181,19 @@ pub async fn approve_approval_and_create_task(
             .await?;
         tx.commit().await?;
         return Err(DomainError::Conflict("aprovação expirada".to_string()).into());
+    }
+    if matches!(
+        current.action_name.as_str(),
+        "create_lxc" | "create_vm" | "resize_resource" | "delete_resource"
+    ) && current
+        .plan_output
+        .as_deref()
+        .is_none_or(|plan| plan.trim().is_empty())
+    {
+        return Err(DomainError::Conflict(
+            "gere e aguarde a conclusão do plano OpenTofu antes de aprovar esta ação".to_string(),
+        )
+        .into());
     }
 
     let updated_row = sqlx::query(

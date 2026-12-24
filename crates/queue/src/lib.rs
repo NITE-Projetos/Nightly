@@ -191,6 +191,7 @@ fn spec_from_approval(
             .to_string(),
         bridge: p["bridge"].as_str().unwrap_or("vmbr0").to_string(),
         ipv4_cidr: p["ipv4_cidr"].as_str().unwrap_or("dhcp").to_string(),
+        ssh_public_key: p["ssh_public_key"].as_str().map(str::to_string),
         cpu_cores: p["cpu_cores"].as_i64().unwrap_or(1) as i32,
         memory_mib: p["memory_mib"].as_i64().unwrap_or(512),
         storage_gib: p["storage_gib"].as_i64().unwrap_or(8),
@@ -401,10 +402,15 @@ async fn execute_job(job: &PlatformJob, deps: &WorkerDependencies) -> Result<(),
                 .ok_or_else(|| QueueError::Unapproved("aprovação não encontrada".to_string()))?;
             let spec = spec_from_approval(&approval)?;
 
-            let plan_text = deps
-                .tofu
-                .plan(&deps.pool, &deps.proxmox_provision, &spec)
-                .await?;
+            let plan_text = if approval.action_name == "delete_resource" {
+                deps.tofu
+                    .plan_destroy(&deps.pool, &deps.proxmox_provision, &spec, *approval_id)
+                    .await?
+            } else {
+                deps.tofu
+                    .plan(&deps.pool, &deps.proxmox_provision, &spec, *approval_id)
+                    .await?
+            };
             save_approval_plan_output(&deps.pool, *tenant_id, *approval_id, &plan_text).await?;
 
             let result = serde_json::json!({
@@ -451,10 +457,10 @@ async fn execute_job(job: &PlatformJob, deps: &WorkerDependencies) -> Result<(),
                 "create_lxc" | "create_vm" | "resize_resource" => {
                     let apply_res = deps
                         .tofu
-                        .apply(&deps.pool, &deps.proxmox_provision, &spec)
+                        .apply(&deps.pool, &deps.proxmox_provision, &spec, *approval_id)
                         .await;
                     match apply_res {
-                        Ok((output, state_json)) => {
+                        Ok((_output, state_json)) => {
                             if let Some(state) = state_json {
                                 let _ = record_tofu_state_version(
                                     &deps.pool,
@@ -476,13 +482,6 @@ async fn execute_job(job: &PlatformJob, deps: &WorkerDependencies) -> Result<(),
                                 spec.storage_gib,
                             )
                             .await?;
-                            let _ = save_approval_plan_output(
-                                &deps.pool,
-                                *tenant_id,
-                                *approval_id,
-                                &output,
-                            )
-                            .await;
                             serde_json::json!({
                                 "action": approval.action_name,
                                 "resource_id": spec.resource_id,
@@ -553,19 +552,28 @@ async fn execute_job(job: &PlatformJob, deps: &WorkerDependencies) -> Result<(),
                     })
                 }
                 "delete_resource" => {
-                    let output = deps
+                    let (output, state_json) = deps
                         .tofu
-                        .destroy(&deps.pool, &deps.proxmox_provision, &spec)
+                        .destroy(&deps.pool, &deps.proxmox_provision, &spec, *approval_id)
                         .await?;
-                    let _ =
-                        save_approval_plan_output(&deps.pool, *tenant_id, *approval_id, &output)
-                            .await;
+                    if let Some(state) = state_json {
+                        let _ = record_tofu_state_version(
+                            &deps.pool,
+                            *tenant_id,
+                            spec.resource_id,
+                            &spec.workspace,
+                            &approval.action_name,
+                            &state,
+                        )
+                        .await;
+                    }
                     mark_resource_deleted(&deps.pool, *tenant_id, spec.resource_id).await?;
                     serde_json::json!({
                         "action": "delete_resource",
                         "resource_id": spec.resource_id,
                         "vmid": spec.vmid,
                         "deleted": true,
+                        "tofu_output_bytes": output.len(),
                     })
                 }
                 other => {

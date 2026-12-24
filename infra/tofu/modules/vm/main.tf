@@ -11,7 +11,8 @@ resource "proxmox_virtual_environment_vm" "this" {
   cpu {
     cores   = var.cpu_cores
     sockets = 1
-    type    = "x86-64-v2-AES"
+    # Expose the host CPU features for best performance on the selected node.
+    type = "host"
   }
 
   memory {

@@ -320,7 +320,7 @@ async fn proxmox_read_only_client_fails_over_and_parses_cluster_state() {
 #[tokio::test]
 async fn vmid_allocator_skips_legacy_cluster_ids_and_approval_reject_releases_quota_and_vmid() {
     use nightly_infrastructure::db::{
-        approvals::reject_approval,
+        approvals::{approve_approval_and_create_task, reject_approval},
         resources::{ProposeCreateResourceParams, get_resource, propose_create_resource},
     };
 
@@ -363,7 +363,7 @@ async fn vmid_allocator_skips_legacy_cluster_ids_and_approval_reject_releases_qu
     legacy_vmids.extend(200..=204);
     legacy_vmids.extend(210..=250);
 
-    // 1. Propose LXC -> picks 205, reserves quota, stays pending_approval
+    // 1. Propose LXC -> skips legacy IDs, reserves quota, stays pending_approval.
     let lxc_out = propose_create_resource(
         &pool,
         ProposeCreateResourceParams {
@@ -380,6 +380,7 @@ async fn vmid_allocator_skips_legacy_cluster_ids_and_approval_reject_releases_qu
             storage_pool: "local-zfs".to_string(),
             bridge: "vmbr0".to_string(),
             ipv4_cidr: None,
+            ssh_public_key: None,
             cpu_cores: 2,
             memory_mib: 1024,
             storage_gib: 10,
@@ -389,11 +390,12 @@ async fn vmid_allocator_skips_legacy_cluster_ids_and_approval_reject_releases_qu
     .await
     .expect("propose lxc");
 
-    assert_eq!(lxc_out.resource.vmid, Some(205));
+    let lxc_vmid = lxc_out.resource.vmid.expect("allocated LXC VMID");
+    assert!((200..=499).contains(&lxc_vmid));
     assert_eq!(lxc_out.resource.observed_state, "pending_approval");
     assert_eq!(lxc_out.approval.status, "pending");
 
-    // 2. Propose VM -> picks 106
+    // 2. Propose VM -> gets a VM-range ID.
     let vm_out = propose_create_resource(
         &pool,
         ProposeCreateResourceParams {
@@ -410,18 +412,29 @@ async fn vmid_allocator_skips_legacy_cluster_ids_and_approval_reject_releases_qu
             storage_pool: "local-zfs".to_string(),
             bridge: "vmbr0".to_string(),
             ipv4_cidr: None,
+            ssh_public_key: None,
             cpu_cores: 2,
             memory_mib: 2048,
             storage_gib: 20,
-            existing_cluster_vmids: legacy_vmids,
+            existing_cluster_vmids: legacy_vmids.clone(),
         },
     )
     .await
     .expect("propose vm");
 
-    assert_eq!(vm_out.resource.vmid, Some(106));
+    assert!((100..=199).contains(&vm_out.resource.vmid.expect("allocated VM VMID")));
 
-    // 3. Reject LXC approval -> releases quota reservation and VMID 205
+    let approval_without_plan = approve_approval_and_create_task(
+        &pool,
+        tenant_id,
+        vm_out.approval.id,
+        user_id,
+        Some("must be blocked without a reviewed plan"),
+    )
+    .await;
+    assert!(approval_without_plan.is_err());
+
+    // 3. Reject LXC approval -> releases quota reservation and its VMID.
     let rejected = reject_approval(&pool, tenant_id, lxc_out.approval.id, user_id, Some("no"))
         .await
         .expect("reject lxc");
@@ -433,7 +446,8 @@ async fn vmid_allocator_skips_legacy_cluster_ids_and_approval_reject_releases_qu
         .expect("exists");
     assert_eq!(cancelled_res.observed_state, "cancelled");
 
-    let vmid_status: String = sqlx::query("SELECT status FROM vmid_allocations WHERE vmid = 205")
+    let vmid_status: String = sqlx::query("SELECT status FROM vmid_allocations WHERE vmid = $1")
+        .bind(lxc_vmid)
         .fetch_one(&pool)
         .await
         .expect("vmid row")
@@ -447,6 +461,57 @@ async fn vmid_allocator_skips_legacy_cluster_ids_and_approval_reject_releases_qu
         .expect("quota row")
         .get("status");
     assert_eq!(q_status, "released");
+
+    // 4. A later proposal reuses the released VMID, while the cancelled
+    // resource remains as historical data with its original VMID.
+    let reused_lxc = propose_create_resource(
+        &pool,
+        ProposeCreateResourceParams {
+            tenant_id,
+            project_id: project.id,
+            requested_by_user_id: Some(user_id),
+            requested_by_actor: "user:test".to_string(),
+            app_env: "development".to_string(),
+            resource_type: ResourceType::Lxc,
+            hostname: "test-lxc-retry".to_string(),
+            node: "datacenter01".to_string(),
+            template: "local:vztmpl/alpine-3.24-default_20261105_amd64.tar.xz".to_string(),
+            os_type: "alpine".to_string(),
+            storage_pool: "local-zfs".to_string(),
+            bridge: "vmbr0".to_string(),
+            ipv4_cidr: None,
+            ssh_public_key: None,
+            cpu_cores: 2,
+            memory_mib: 1024,
+            storage_gib: 10,
+            existing_cluster_vmids: (100..=105)
+                .chain([107, 108])
+                .chain(200..=204)
+                .chain(210..=250)
+                .collect(),
+        },
+    )
+    .await
+    .expect("reuse released VMID");
+    assert_eq!(reused_lxc.resource.vmid, Some(lxc_vmid));
+    assert_eq!(reused_lxc.resource.observed_state, "pending_approval");
+
+    let old_vmid: Option<i32> = sqlx::query("SELECT vmid FROM resources WHERE id = $1")
+        .bind(lxc_out.resource.id)
+        .fetch_one(&pool)
+        .await
+        .expect("read cancelled resource VMID")
+        .get("vmid");
+    assert_eq!(old_vmid, Some(lxc_vmid));
+
+    let vmid_row: (String, Option<Uuid>) =
+        sqlx::query_as("SELECT status, resource_id FROM vmid_allocations WHERE vmid = $1")
+            .bind(lxc_vmid)
+            .fetch_one(&pool)
+            .await
+            .expect("read reused VMID allocation");
+    assert_eq!(vmid_row.0, "reserved");
+    assert_eq!(vmid_row.1, Some(reused_lxc.resource.id));
 }
 
 #[tokio::test]

@@ -266,6 +266,33 @@ pub async fn resolve_session(
     }))
 }
 
+pub async fn ensure_bootstrap_admin_role(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    bootstrap_admin_email: &str,
+) -> Result<u64, InfraError> {
+    let trimmed = bootstrap_admin_email.trim();
+    if trimmed.is_empty() {
+        return Ok(0);
+    }
+    let res = sqlx::query(
+        r#"
+        INSERT INTO tenant_memberships (tenant_id, user_id, role)
+        SELECT $1, u.id, 'platform_admin'
+        FROM users u
+        WHERE LOWER(u.email) = LOWER($2)
+        ON CONFLICT (tenant_id, user_id) DO UPDATE
+        SET role = 'platform_admin'
+        WHERE tenant_memberships.role <> 'platform_admin'
+        "#,
+    )
+    .bind(tenant_id)
+    .bind(trimmed)
+    .execute(pool)
+    .await?;
+    Ok(res.rows_affected())
+}
+
 pub async fn delete_session(pool: &PgPool, raw_token: &str) -> Result<(), InfraError> {
     let token_hash = hash_session_token(raw_token);
     sqlx::query("DELETE FROM sessions WHERE token_hash = $1")

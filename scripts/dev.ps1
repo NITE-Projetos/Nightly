@@ -5,9 +5,15 @@ Set-Location $RepoRoot
 
 Write-Host "[dev] Ensuring PostgreSQL database is ready..."
 & pwsh -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "dev-db.ps1")
+if ($LASTEXITCODE -ne 0) {
+    throw "dev-db.ps1 failed with exit code $LASTEXITCODE; API, worker, and web were not started."
+}
 
 Write-Host "[dev] Ensuring OpenTofu binary and Delivery 2 env keys are ready..."
 & pwsh -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "dev-infra.ps1")
+if ($LASTEXITCODE -ne 0) {
+    throw "dev-infra.ps1 failed with exit code $LASTEXITCODE."
+}
 
 $LocalBin = Join-Path $RepoRoot ".dev\bin"
 if (Test-Path $LocalBin) {
@@ -33,7 +39,16 @@ $webListening = Test-NetConnection -ComputerName 127.0.0.1 -Port 3000 -Informati
 if ($webListening) {
     Write-Host "[dev] Frontend already listening on http://127.0.0.1:3000 (skipping duplicate spawn)."
 } else {
-    $web = Start-Process -FilePath "pnpm" -ArgumentList "--dir apps/web dev" -PassThru -NoNewWindow
+    if (-not (Get-Command "pnpm" -ErrorAction SilentlyContinue)) {
+        throw "pnpm was not found on PATH. Install/enable pnpm, then run scripts/dev.ps1 again."
+    }
+    # On Windows pnpm is commonly a .ps1/.cmd shim. Start-Process cannot launch
+    # those shims directly as Win32 applications, so resolve it in a child pwsh.
+    $web = Start-Process -FilePath "pwsh" -ArgumentList @(
+        "-NoProfile",
+        "-Command",
+        "pnpm --dir apps/web dev"
+    ) -PassThru -NoNewWindow
 }
 
 Write-Host "[dev] Press Ctrl+C to stop services started by this script."

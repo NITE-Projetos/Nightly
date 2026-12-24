@@ -569,6 +569,7 @@ pub async fn execute_policy_gated_tool(
                     storage_pool: args.storage_pool.unwrap_or_else(|| "local-zfs".to_string()),
                     bridge: args.bridge.unwrap_or_else(|| "vmbr0".to_string()),
                     ipv4_cidr: args.ipv4_cidr,
+                    ssh_public_key: args.ssh_public_key,
                     cpu_cores: args.cpu_cores,
                     memory_mib: args.memory_mib,
                     storage_gib: args.storage_gib,

@@ -63,6 +63,7 @@ pub struct TofuResourceSpec {
     pub storage_pool: String,
     pub bridge: String,
     pub ipv4_cidr: String,
+    pub ssh_public_key: Option<String>,
     pub cpu_cores: i32,
     pub memory_mib: i64,
     pub storage_gib: i64,
@@ -143,6 +144,15 @@ impl OpenTofuRunner {
             );
             format!(
                 r#"terraform {{
+  required_version = ">= 1.8.0"
+
+  required_providers {{
+    proxmox = {{
+      source  = "bpg/proxmox"
+      version = "~> 0.127.0"
+    }}
+  }}
+
   backend "s3" {{
     bucket                      = "{bucket}"
     key                         = "{state_key}"
@@ -160,6 +170,15 @@ impl OpenTofuRunner {
         } else {
             format!(
                 r#"terraform {{
+  required_version = ">= 1.8.0"
+
+  required_providers {{
+    proxmox = {{
+      source  = "bpg/proxmox"
+      version = "~> 0.127.0"
+    }}
+  }}
+
   backend "pg" {{
     schema_name = "{schema}"
   }}
@@ -187,6 +206,7 @@ module "resource" {{
   memory_mib     = var.memory_mib
   bridge         = var.bridge
   ipv4_cidr      = var.ipv4_cidr
+  ssh_public_key = var.ssh_public_key
   started        = true
 }}
 
@@ -202,6 +222,10 @@ variable "cpu_cores" {{ type = number }}
 variable "memory_mib" {{ type = number }}
 variable "bridge" {{ type = string }}
 variable "ipv4_cidr" {{ type = string }}
+variable "ssh_public_key" {{
+  type    = string
+  default = ""
+}}
 "#
             )
         } else {
@@ -252,6 +276,7 @@ variable "bridge" {{ type = string }}
                 "memory_mib": spec.memory_mib,
                 "bridge": spec.bridge,
                 "ipv4_cidr": spec.ipv4_cidr,
+                "ssh_public_key": spec.ssh_public_key.as_deref().unwrap_or_default(),
             })
         } else {
             serde_json::json!({
@@ -289,10 +314,25 @@ variable "bridge" {{ type = string }}
         proxmox_api_token: &str,
         insecure: bool,
     ) -> Result<String, InfraError> {
+        let plugin_cache = self.config.work_dir.join(".plugin-cache");
+        std::fs::create_dir_all(&plugin_cache).map_err(|err| {
+            InfraError::Config(format!(
+                "falha criando cache de plugins OpenTofu '{}': {err}",
+                plugin_cache.display()
+            ))
+        })?;
+        let plugin_cache = std::fs::canonicalize(&plugin_cache).map_err(|err| {
+            InfraError::Config(format!(
+                "falha resolvendo caminho do cache de plugins OpenTofu '{}': {err}",
+                plugin_cache.display()
+            ))
+        })?;
         let mut cmd = Command::new(self.config.resolved_bin());
         cmd.current_dir(dir)
             .args(args)
             .env("TF_IN_AUTOMATION", "1")
+            .env("TF_PLUGIN_CACHE_DIR", &plugin_cache)
+            .env("TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE", "true")
             .env("PROXMOX_VE_ENDPOINT", endpoint)
             .env("PROXMOX_VE_API_TOKEN", proxmox_api_token)
             .env(
@@ -388,6 +428,30 @@ variable "bridge" {{ type = string }}
         pool: &PgPool,
         proxmox: &ProxmoxProvisionClient,
         spec: &TofuResourceSpec,
+        approval_id: Uuid,
+    ) -> Result<String, InfraError> {
+        self.generate_plan(pool, proxmox, spec, approval_id, false)
+            .await
+    }
+
+    pub async fn plan_destroy(
+        &self,
+        pool: &PgPool,
+        proxmox: &ProxmoxProvisionClient,
+        spec: &TofuResourceSpec,
+        approval_id: Uuid,
+    ) -> Result<String, InfraError> {
+        self.generate_plan(pool, proxmox, spec, approval_id, true)
+            .await
+    }
+
+    async fn generate_plan(
+        &self,
+        pool: &PgPool,
+        proxmox: &ProxmoxProvisionClient,
+        spec: &TofuResourceSpec,
+        approval_id: Uuid,
+        destroy: bool,
     ) -> Result<String, InfraError> {
         if !proxmox.is_configured() {
             return Err(InfraError::Config(
@@ -414,9 +478,16 @@ variable "bridge" {{ type = string }}
                 cfg.insecure_skip_tls_verify,
             )
             .await?;
+        let plan_file = format!("approval-{approval_id}.tfplan");
+        let output_arg = format!("-out={plan_file}");
+        let args = if destroy {
+            vec!["plan", "-destroy", "-input=false", "-no-color", &output_arg]
+        } else {
+            vec!["plan", "-input=false", "-no-color", &output_arg]
+        };
         self.run_cmd(
             &dir,
-            &["plan", "-input=false", "-no-color"],
+            &args,
             endpoint.as_str(),
             &api_token,
             cfg.insecure_skip_tls_verify,
@@ -429,6 +500,7 @@ variable "bridge" {{ type = string }}
         pool: &PgPool,
         proxmox: &ProxmoxProvisionClient,
         spec: &TofuResourceSpec,
+        approval_id: Uuid,
     ) -> Result<(String, Option<serde_json::Value>), InfraError> {
         let endpoint = proxmox.first_reachable_endpoint().await?;
         let cfg = proxmox.config();
@@ -450,10 +522,17 @@ variable "bridge" {{ type = string }}
                 cfg.insecure_skip_tls_verify,
             )
             .await?;
+        let plan_file = format!("approval-{approval_id}.tfplan");
+        if !dir.join(&plan_file).is_file() {
+            return Err(InfraError::Config(
+                "plano OpenTofu aprovado não encontrado; gere um novo plan antes de aprovar"
+                    .to_string(),
+            ));
+        }
         let output = self
             .run_cmd(
                 &dir,
-                &["apply", "-input=false", "-auto-approve", "-no-color"],
+                &["apply", "-input=false", "-no-color", &plan_file],
                 endpoint.as_str(),
                 &api_token,
                 cfg.insecure_skip_tls_verify,
@@ -480,7 +559,8 @@ variable "bridge" {{ type = string }}
         pool: &PgPool,
         proxmox: &ProxmoxProvisionClient,
         spec: &TofuResourceSpec,
-    ) -> Result<String, InfraError> {
+        approval_id: Uuid,
+    ) -> Result<(String, Option<serde_json::Value>), InfraError> {
         let endpoint = proxmox.first_reachable_endpoint().await?;
         let cfg = proxmox.config();
         let api_token = format!(
@@ -501,13 +581,135 @@ variable "bridge" {{ type = string }}
                 cfg.insecure_skip_tls_verify,
             )
             .await?;
-        self.run_cmd(
-            &dir,
-            &["destroy", "-input=false", "-auto-approve", "-no-color"],
-            endpoint.as_str(),
-            &api_token,
-            cfg.insecure_skip_tls_verify,
-        )
-        .await
+        let plan_file = format!("approval-{approval_id}.tfplan");
+        if !dir.join(&plan_file).is_file() {
+            return Err(InfraError::Config(
+                "plano OpenTofu aprovado não encontrado; gere um novo plan antes de aprovar"
+                    .to_string(),
+            ));
+        }
+        let output = self
+            .run_cmd(
+                &dir,
+                &["apply", "-input=false", "-no-color", &plan_file],
+                endpoint.as_str(),
+                &api_token,
+                cfg.insecure_skip_tls_verify,
+            )
+            .await?;
+        let state_json = self
+            .run_cmd(
+                &dir,
+                &["state", "pull"],
+                endpoint.as_str(),
+                &api_token,
+                cfg.insecure_skip_tls_verify,
+            )
+            .await
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+
+        Ok((output, state_json))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn materialized_lxc_workspace_initializes_and_validates_with_tofu() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir
+            .join("..")
+            .join("..")
+            .canonicalize()
+            .expect("repo root");
+        let tofu_bin = repo_root.join(".dev").join("bin").join("tofu.exe");
+        let modules_dir = repo_root.join("infra").join("tofu").join("modules");
+        if !tofu_bin.exists() {
+            eprintln!(
+                "Skipping OpenTofu offline validation test: {} not present",
+                tofu_bin.display()
+            );
+            return;
+        }
+
+        let work_dir = std::env::temp_dir().join(format!("nightly-tofu-test-{}", Uuid::new_v4()));
+        let runner = OpenTofuRunner::new(OpenTofuConfig {
+            tofu_bin: tofu_bin.clone(),
+            work_dir: work_dir.clone(),
+            modules_dir,
+            state_backend: "pg".to_string(),
+            pg_conn_str: String::new(),
+            pg_schema_name: "nightly_tofu_state".to_string(),
+            s3_endpoint: None,
+            s3_bucket: None,
+            s3_region: "us-east-1".to_string(),
+            s3_access_key: None,
+            s3_secret_key: None,
+        });
+
+        let spec = TofuResourceSpec {
+            resource_id: Uuid::new_v4(),
+            tenant_id: Uuid::new_v4(),
+            project_id: Uuid::new_v4(),
+            resource_type: "lxc".to_string(),
+            workspace: "test-ws".to_string(),
+            vmid: 299,
+            hostname: "alpine-test".to_string(),
+            node: "datacenter01".to_string(),
+            template: "local:vztmpl/alpine-3.24-default_20261105_amd64.tar.xz".to_string(),
+            os_type: "alpine".to_string(),
+            storage_pool: "local-zfs".to_string(),
+            bridge: "vmbr0".to_string(),
+            ipv4_cidr: "dhcp".to_string(),
+            ssh_public_key: None,
+            cpu_cores: 1,
+            memory_mib: 512,
+            storage_gib: 8,
+        };
+
+        let dir = runner
+            .materialize_workspace(&spec)
+            .expect("materialize LXC workspace");
+
+        let backend_tf = std::fs::read_to_string(dir.join("backend.tf")).expect("read backend.tf");
+        assert!(
+            backend_tf.contains(r#"source  = "bpg/proxmox""#),
+            "backend.tf must declare bpg/proxmox required_providers"
+        );
+
+        let plugin_cache = work_dir.join(".plugin-cache");
+        std::fs::create_dir_all(&plugin_cache).expect("create plugin cache");
+
+        let init = std::process::Command::new(&tofu_bin)
+            .current_dir(&dir)
+            .args(["init", "-backend=false", "-input=false", "-no-color"])
+            .env("TF_IN_AUTOMATION", "1")
+            .env("TF_PLUGIN_CACHE_DIR", &plugin_cache)
+            .env("TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE", "true")
+            .output()
+            .expect("run tofu init");
+        assert!(
+            init.status.success(),
+            "tofu init -backend=false failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&init.stdout),
+            String::from_utf8_lossy(&init.stderr)
+        );
+
+        let validate = std::process::Command::new(&tofu_bin)
+            .current_dir(&dir)
+            .args(["validate", "-no-color"])
+            .env("TF_IN_AUTOMATION", "1")
+            .output()
+            .expect("run tofu validate");
+        let _ = std::fs::remove_dir_all(&work_dir);
+        assert!(
+            validate.status.success(),
+            "tofu validate failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&validate.stdout),
+            String::from_utf8_lossy(&validate.stderr)
+        );
     }
 }

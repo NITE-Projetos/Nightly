@@ -130,6 +130,18 @@ async fn main() -> Result<()> {
     let pool = db::connect_pool(&config.database_url, 20).await?;
     db::run_migrations(&pool).await?;
     let default_tenant_id = db::ensure_bootstrap_state(&pool).await?;
+    let promoted = db::auth::ensure_bootstrap_admin_role(
+        &pool,
+        default_tenant_id,
+        &config.bootstrap_admin_email,
+    )
+    .await?;
+    if promoted > 0 {
+        tracing::info!(
+            promoted_count = promoted,
+            "Promoted existing bootstrap admin user to platform_admin"
+        );
+    }
     ApalisPostgresQueue::setup(&pool).await?;
 
     let proxmox = ProxmoxReadOnlyClient::new(config.proxmox.clone())?;

@@ -1392,6 +1392,13 @@
           "resource_type": {
             "type": "string"
           },
+          "ssh_public_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "OpenSSH public key installed in the root account on a newly created LXC."
+          },
           "storage_gib": {
             "type": "integer",
             "format": "int64"

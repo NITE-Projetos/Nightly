@@ -128,6 +128,7 @@ pub struct ProposeCreateResourceParams {
     pub storage_pool: String,
     pub bridge: String,
     pub ipv4_cidr: Option<String>,
+    pub ssh_public_key: Option<String>,
     pub cpu_cores: i32,
     pub memory_mib: i64,
     pub storage_gib: i64,
@@ -164,6 +165,24 @@ pub async fn propose_create_resource(
             "hostname deve conter apenas letras minúsculas, números e hífen".to_string(),
         )
         .into());
+    }
+
+    let ssh_public_key = params
+        .ssh_public_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .map(str::to_string);
+    if let Some(key) = &ssh_public_key {
+        let valid_prefix = ["ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-"]
+            .iter()
+            .any(|prefix| key.starts_with(prefix));
+        if !valid_prefix || key.contains(['\r', '\n']) || key.len() > 16_384 {
+            return Err(DomainError::Validation(
+                "ssh_public_key deve ser uma única chave pública OpenSSH válida".to_string(),
+            )
+            .into());
+        }
     }
 
     let mut tx = pool.begin().await?;
@@ -308,6 +327,7 @@ pub async fn propose_create_resource(
         "storage_pool": params.storage_pool,
         "bridge": params.bridge,
         "ipv4_cidr": ipv4_value,
+        "ssh_public_key": ssh_public_key,
         "cpu_cores": params.cpu_cores,
         "memory_mib": params.memory_mib,
         "storage_gib": params.storage_gib,

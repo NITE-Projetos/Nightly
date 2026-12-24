@@ -132,7 +132,12 @@ export default function ApprovalsPage() {
           (approvalsQuery.data ?? []).map((a) => {
             const isPending = a.status === "pending";
             const isDestructive = a.risk_level === "destructive";
-            const canPlan = ["create_lxc", "create_vm", "resize_resource"].includes(a.action_name);
+            const requiresPlan = [
+              "create_lxc",
+              "create_vm",
+              "resize_resource",
+              "delete_resource",
+            ].includes(a.action_name);
             return (
               <div key={a.id} className="nite-card p-5">
                 <div className="flex flex-wrap items-start justify-between gap-4">
@@ -168,7 +173,7 @@ export default function ApprovalsPage() {
 
                   {isPending && (
                     <div className="flex flex-wrap items-center gap-2">
-                      {canPlan && (
+                      {requiresPlan && (
                         <button
                           onClick={() => planMutation.mutate(a.id)}
                           className="nite-btn-ghost flex items-center gap-1.5 px-3 py-1.5 text-xs"
@@ -179,6 +184,16 @@ export default function ApprovalsPage() {
                       )}
                       <button
                         onClick={() => approveMutation.mutate(a.id)}
+                        disabled={
+                          approveMutation.isPending ||
+                          planMutation.isPending ||
+                          (requiresPlan && !a.plan_output)
+                        }
+                        title={
+                          requiresPlan && !a.plan_output
+                            ? "Gere e aguarde o plano OpenTofu antes de aprovar."
+                            : undefined
+                        }
                         className="nite-btn-primary flex items-center gap-1.5 px-3 py-1.5 text-xs"
                       >
                         <CheckCircle2 className="h-3.5 w-3.5" />

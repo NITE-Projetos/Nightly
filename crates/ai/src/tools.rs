@@ -46,6 +46,7 @@ pub struct CreateResourceArgs {
     pub storage_pool: Option<String>,
     pub bridge: Option<String>,
     pub ipv4_cidr: Option<String>,
+    pub ssh_public_key: Option<String>,
     pub cpu_cores: i32,
     pub memory_mib: i64,
     pub storage_gib: i64,

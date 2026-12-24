@@ -610,6 +610,8 @@ pub struct CreateResourceRequest {
     pub storage_pool: Option<String>,
     pub bridge: Option<String>,
     pub ipv4_cidr: Option<String>,
+    /// OpenSSH public key installed in the root account on a newly created LXC.
+    pub ssh_public_key: Option<String>,
     pub cpu_cores: i32,
     pub memory_mib: i64,
     pub storage_gib: i64,

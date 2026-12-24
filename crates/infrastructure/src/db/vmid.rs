@@ -46,10 +46,17 @@ pub async fn allocate_next_vmid(
             ))
         })?;
 
-    sqlx::query(
+    let inserted = sqlx::query(
         r#"
         INSERT INTO vmid_allocations (vmid, resource_type, tenant_id, status)
         VALUES ($1, $2, $3, 'reserved')
+        ON CONFLICT (vmid) DO UPDATE
+        SET resource_type = EXCLUDED.resource_type,
+            tenant_id = EXCLUDED.tenant_id,
+            resource_id = NULL,
+            status = 'reserved',
+            allocated_at = NOW()
+        WHERE vmid_allocations.status = 'released'
         "#,
     )
     .bind(candidate)
@@ -57,6 +64,12 @@ pub async fn allocate_next_vmid(
     .bind(tenant_id)
     .execute(&mut **tx)
     .await?;
+
+    if inserted.rows_affected() != 1 {
+        return Err(
+            DomainError::Conflict(format!("VMID {candidate} was concurrently reserved")).into(),
+        );
+    }
 
     Ok(candidate)
 }

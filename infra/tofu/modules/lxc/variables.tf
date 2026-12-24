@@ -69,6 +69,12 @@ variable "gateway" {
   description = "Optional IPv4 gateway when using a static address."
 }
 
+variable "ssh_public_key" {
+  type        = string
+  default     = ""
+  description = "Optional OpenSSH public key installed for root at creation time."
+}
+
 variable "started" {
   type        = bool
   default     = true

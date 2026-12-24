@@ -579,6 +579,8 @@ export interface components {
             node: string;
             os_type?: string | null;
             resource_type: string;
+            /** @description OpenSSH public key installed in the root account on a newly created LXC. */
+            ssh_public_key?: string | null;
             /** Format: int64 */
             storage_gib: number;
             storage_pool?: string | null;

@@ -1,7 +1,7 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Boxes, Play, Plus, Power, RotateCw, Trash2 } from "lucide-react";
+import { Boxes, Play, Plus, Power, RotateCw, Scaling, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { AppShell } from "@/components/app-shell";
 import { api } from "@/lib/api-client";
@@ -19,6 +19,7 @@ export default function ResourcesPage() {
   const [projectId, setProjectId] = useState("");
   const [resourceType, setResourceType] = useState<"lxc" | "vm">("lxc");
   const [hostname, setHostname] = useState("");
+  const [sshPublicKey, setSshPublicKey] = useState("");
   const [node, setNode] = useState("datacenter01");
   const [template, setTemplate] = useState("");
   const [storagePool, setStoragePool] = useState("local-zfs");
@@ -77,12 +78,14 @@ export default function ResourcesPage() {
         template,
         storage_pool: storagePool,
         bridge,
+        ssh_public_key: resourceType === "lxc" ? sshPublicKey.trim() : undefined,
         cpu_cores: Number(cpuCores),
         memory_mib: Number(memoryMib),
         storage_gib: Number(storageGib),
       }),
     onSuccess: (res) => {
       setHostname("");
+      setSshPublicKey("");
       setError(null);
       setFeedback(
         `Proposta registrada! VMID ${res.resource.vmid} reservado e aguardando aprovação humana em /approvals (${res.approval.id}).`,
@@ -98,8 +101,13 @@ export default function ResourcesPage() {
   });
 
   const actionMutation = useMutation({
-    mutationFn: ({ id, action }: { id: string; action: string }) =>
-      api.proposeResourceAction(id, { action }),
+    mutationFn: ({ id, action, cpu_cores, memory_mib, storage_gib }: {
+      id: string;
+      action: string;
+      cpu_cores?: number;
+      memory_mib?: number;
+      storage_gib?: number;
+    }) => api.proposeResourceAction(id, { action, cpu_cores, memory_mib, storage_gib }),
     onSuccess: (approval) => {
       setError(null);
       setFeedback(`Ação '${approval.action_name}' enviada para /approvals (${approval.id}).`);
@@ -110,6 +118,36 @@ export default function ResourcesPage() {
       setError(err instanceof Error ? err.message : "Erro ao propor ação.");
     },
   });
+
+  const proposeResize = (resource: {
+    id: string;
+    cpu_cores: number;
+    memory_mib: number;
+    storage_gib: number;
+  }) => {
+    const cpu = window.prompt("Novo número de vCPU:", String(resource.cpu_cores));
+    if (cpu === null) return;
+    const memory = window.prompt("Nova RAM em MiB:", String(resource.memory_mib));
+    if (memory === null) return;
+    const storage = window.prompt("Novo disco em GiB (não pode reduzir):", String(resource.storage_gib));
+    if (storage === null) return;
+
+    const cpuCores = Number(cpu);
+    const memoryMib = Number(memory);
+    const storageGib = Number(storage);
+    if (![cpuCores, memoryMib, storageGib].every(Number.isSafeInteger) || cpuCores < 1 || memoryMib < 1 || storageGib < resource.storage_gib) {
+      setFeedback(null);
+      setError("Informe vCPU e RAM positivos e um disco igual ou maior que o atual.");
+      return;
+    }
+    actionMutation.mutate({
+      id: resource.id,
+      action: "resize_resource",
+      cpu_cores: cpuCores,
+      memory_mib: memoryMib,
+      storage_gib: storageGib,
+    });
+  };
 
   return (
     <AppShell>
@@ -199,6 +237,26 @@ export default function ResourcesPage() {
               className="w-full rounded border border-[var(--nite-border-subtle)] bg-[#09090a] px-3 py-2 font-mono"
             />
           </label>
+
+          {resourceType === "lxc" ? (
+            <label className="block space-y-1">
+              <span className="text-[var(--nite-text-secondary)]">Chave pública SSH do root</span>
+              <input
+                required
+                value={sshPublicKey}
+                onChange={(e) => setSshPublicKey(e.target.value)}
+                placeholder="ssh-ed25519 AAAA... estudante@nite"
+                className="w-full rounded border border-[var(--nite-border-subtle)] bg-[#09090a] px-3 py-2 font-mono text-[11px]"
+              />
+              <span className="block text-[10px] text-[var(--nite-text-muted)]">
+                Cole somente a chave pública. A chave privada fica com você.
+              </span>
+            </label>
+          ) : (
+            <p className="text-[10px] text-[var(--nite-status-warning)]">
+              A configuração automática de SSH para VMs ainda não está disponível.
+            </p>
+          )}
 
           <label className="block space-y-1">
             <span className="text-[var(--nite-text-secondary)]">Nó Proxmox</span>
@@ -378,6 +436,14 @@ export default function ResourcesPage() {
                               className="nite-btn-ghost p-1.5 disabled:opacity-30"
                             >
                               <RotateCw className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              disabled={locked}
+                              onClick={() => proposeResize(r)}
+                              title="Propor redimensionamento"
+                              className="nite-btn-ghost p-1.5 disabled:opacity-30"
+                            >
+                              <Scaling className="h-3.5 w-3.5" />
                             </button>
                             <button
                               disabled={locked}

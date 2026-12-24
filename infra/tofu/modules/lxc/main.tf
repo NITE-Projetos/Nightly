@@ -36,6 +36,13 @@ resource "proxmox_virtual_environment_container" "this" {
   initialization {
     hostname = var.hostname
 
+    dynamic "user_account" {
+      for_each = var.ssh_public_key == "" ? [] : [var.ssh_public_key]
+      content {
+        keys = [user_account.value]
+      }
+    }
+
     ip_config {
       ipv4 {
         address = var.ipv4_cidr

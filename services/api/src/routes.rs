@@ -242,7 +242,8 @@ pub async fn oidc_callback(
         .unwrap_or_else(|| format!("{}@entra.local", claims.sub));
     let display_name = claims.name.unwrap_or_else(|| email.clone());
 
-    let default_role = if email.eq_ignore_ascii_case(&state.config.bootstrap_admin_email) {
+    let is_bootstrap_admin = email.eq_ignore_ascii_case(&state.config.bootstrap_admin_email);
+    let default_role = if is_bootstrap_admin {
         Role::PlatformAdmin
     } else {
         Role::Viewer
@@ -257,7 +258,7 @@ pub async fn oidc_callback(
             display_name: &display_name,
             default_tenant_id: state.default_tenant_id,
             desired_role_if_new: default_role,
-            force_role: None,
+            force_role: is_bootstrap_admin.then_some(Role::PlatformAdmin),
         },
     )
     .await?;
@@ -1124,6 +1125,7 @@ pub async fn project_resources_propose(
             storage_pool: req.storage_pool.unwrap_or_else(|| "local-zfs".to_string()),
             bridge: req.bridge.unwrap_or_else(|| "vmbr0".to_string()),
             ipv4_cidr: req.ipv4_cidr,
+            ssh_public_key: req.ssh_public_key,
             cpu_cores: req.cpu_cores,
             memory_mib: req.memory_mib,
             storage_gib: req.storage_gib,
