@@ -1,10 +1,21 @@
 "use client";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ShieldCheck, TerminalSquare } from "lucide-react";
+import { TerminalSquare } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { api } from "@/lib/api-client";
+
+function MicrosoftIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 23 23" className="h-4 w-4 shrink-0">
+      <path fill="#f25022" d="M0 0h10v10H0z" />
+      <path fill="#7fba00" d="M13 0h10v10H13z" />
+      <path fill="#00a4ef" d="M0 13h10v10H0z" />
+      <path fill="#ffb900" d="M13 13h10v10H13z" />
+    </svg>
+  );
+}
 
 export default function LoginPage() {
   const router = useRouter();
@@ -68,8 +79,8 @@ export default function LoginPage() {
               !cfg?.oidc_configured ? "pointer-events-none opacity-50" : ""
             }`}
           >
-            <ShieldCheck className="h-4 w-4" />
-            <span>Continuar com Microsoft Entra ID</span>
+            <MicrosoftIcon />
+            <span>Entrar com Microsoft</span>
           </a>
 
           {!cfgQuery.isLoading && !cfg?.oidc_configured && (
@@ -97,9 +108,6 @@ export default function LoginPage() {
           )}
         </div>
 
-        <div className="mt-7 border-t border-[var(--nite-border-subtle)] pt-4 text-center font-mono text-[11px] text-[var(--nite-text-muted)]">
-          {cfg?.domain ?? "nightly.nite.tec.br"} · Entrega 1 (Read-Only Proxmox)
-        </div>
       </div>
     </div>
   );
