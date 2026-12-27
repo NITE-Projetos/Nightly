@@ -5,16 +5,21 @@ import { useRouter } from "next/navigation";
 import { AlertTriangle, CheckCircle2, Cpu, HardDrive, RefreshCw, Server, ShieldCheck } from "lucide-react";
 import { useEffect, useState } from "react";
 import { AppShell } from "@/components/app-shell";
-import { api, formatBytes, type TaskEventDto } from "@/lib/api-client";
+import { ApiClientError, api, formatBytes, type TaskEventDto } from "@/lib/api-client";
 
 export default function ClusterPage() {
   const qc = useQueryClient();
   const router = useRouter();
   const meQuery = useQuery({ queryKey: ["me"], queryFn: api.me, retry: false });
   const isAdmin = meQuery.data?.role === "admin";
+  const isUnauthorized = meQuery.error instanceof ApiClientError && meQuery.error.status === 401;
   useEffect(() => {
-    if (meQuery.data && !isAdmin) router.replace("/projects");
-  }, [meQuery.data, isAdmin, router]);
+    if (isUnauthorized) {
+      router.replace("/login");
+    } else if (meQuery.data && !isAdmin) {
+      router.replace("/projects");
+    }
+  }, [meQuery.data, isAdmin, isUnauthorized, router]);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const [syncProgress, setSyncProgress] = useState<number | null>(null);
   const [syncing, setSyncing] = useState(false);
@@ -66,6 +71,22 @@ export default function ClusterPage() {
       : ov?.status === "unconfigured"
         ? "text-[var(--nite-status-warning)] border-[var(--nite-status-warning)]/30 bg-[var(--nite-status-warning)]/10"
         : "text-[var(--nite-status-error)] border-[var(--nite-status-error)]/30 bg-[var(--nite-status-error)]/10";
+
+  if (meQuery.isLoading || isUnauthorized || (meQuery.data && !isAdmin)) {
+    return (
+      <div className="flex min-h-screen items-center justify-center text-sm text-[var(--nite-text-muted)]">
+        {meQuery.isLoading ? "Verificando sessão..." : "Redirecionando..."}
+      </div>
+    );
+  }
+
+  if (meQuery.error) {
+    return (
+      <div className="flex min-h-screen items-center justify-center px-6 text-sm text-[var(--nite-status-error)]">
+        Não foi possível validar sua sessão. Atualize a página para tentar novamente.
+      </div>
+    );
+  }
 
   if (!isAdmin) return null;
 
