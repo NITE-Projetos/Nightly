@@ -20,46 +20,21 @@ pub enum PolicyError {
 
 pub fn authorize(role: Role, permission: Permission) -> Result<(), PolicyError> {
     let allowed = match role {
-        Role::PlatformAdmin => true,
-        Role::TenantAdmin => !matches!(permission, Permission::ResourceDestroy),
-        Role::ProjectAdmin => matches!(
+        Role::Admin => true,
+        Role::User => matches!(
             permission,
-            Permission::ClusterRead
-                | Permission::ProjectRead
+            Permission::ProjectRead
                 | Permission::ProjectCreate
                 | Permission::QuotaRead
-                | Permission::QuotaReserve
                 | Permission::TaskRead
                 | Permission::AuditRead
                 | Permission::AiChat
                 | Permission::AiToolRead
                 | Permission::ResourceCreate
                 | Permission::ResourceOperate
+                | Permission::ResourceDestroy
                 | Permission::ApprovalRead
                 | Permission::ApprovalDecide
-        ),
-        Role::Developer => matches!(
-            permission,
-            Permission::ClusterRead
-                | Permission::ProjectRead
-                | Permission::QuotaRead
-                | Permission::QuotaReserve
-                | Permission::TaskRead
-                | Permission::AiChat
-                | Permission::AiToolRead
-                | Permission::ResourceCreate
-                | Permission::ResourceOperate
-                | Permission::ApprovalRead
-        ),
-        Role::Viewer => matches!(
-            permission,
-            Permission::ClusterRead
-                | Permission::ProjectRead
-                | Permission::QuotaRead
-                | Permission::TaskRead
-                | Permission::AiChat
-                | Permission::AiToolRead
-                | Permission::ApprovalRead
         ),
     };
 
@@ -232,16 +207,16 @@ mod tests {
 
     #[test]
     fn rbac_matrix_enforces_boundaries() {
-        assert!(authorize(Role::PlatformAdmin, Permission::ResourceDestroy).is_ok());
-        assert!(authorize(Role::TenantAdmin, Permission::QuotaWrite).is_ok());
-        assert!(authorize(Role::TenantAdmin, Permission::ResourceDestroy).is_err());
-        assert!(authorize(Role::ProjectAdmin, Permission::ProjectCreate).is_ok());
-        assert!(authorize(Role::ProjectAdmin, Permission::QuotaWrite).is_err());
-        assert!(authorize(Role::Developer, Permission::QuotaReserve).is_ok());
-        assert!(authorize(Role::Developer, Permission::AuditRead).is_err());
-        assert!(authorize(Role::Viewer, Permission::ClusterRead).is_ok());
-        assert!(authorize(Role::Viewer, Permission::QuotaReserve).is_err());
-        assert!(authorize(Role::Viewer, Permission::ProjectCreate).is_err());
+        assert!(authorize(Role::Admin, Permission::ResourceDestroy).is_ok());
+        assert!(authorize(Role::Admin, Permission::QuotaWrite).is_ok());
+        assert!(authorize(Role::User, Permission::ProjectCreate).is_ok());
+        assert!(authorize(Role::User, Permission::ResourceDestroy).is_ok());
+        assert!(authorize(Role::User, Permission::QuotaRead).is_ok());
+        assert!(authorize(Role::User, Permission::AiChat).is_ok());
+        assert!(authorize(Role::User, Permission::QuotaWrite).is_err());
+        assert!(authorize(Role::User, Permission::QuotaReserve).is_err());
+        assert!(authorize(Role::User, Permission::ClusterRead).is_err());
+        assert!(authorize(Role::User, Permission::ClusterSync).is_err());
     }
 
     #[test]

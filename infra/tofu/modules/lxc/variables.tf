@@ -80,3 +80,10 @@ variable "started" {
   default     = true
   description = "Whether the container should be started after creation."
 }
+
+variable "root_unlock_password" {
+  type        = string
+  default     = ""
+  sensitive   = true
+  description = "Ephemeral CSPRNG password set at creation so non-PAM guests (e.g. Alpine) unlock root in /etc/shadow for passwordless SSH public-key login."
+}

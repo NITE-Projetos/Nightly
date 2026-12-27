@@ -47,6 +47,7 @@ pub struct CreateResourceArgs {
     pub bridge: Option<String>,
     pub ipv4_cidr: Option<String>,
     pub ssh_public_key: Option<String>,
+    pub ssh_username: Option<String>,
     pub cpu_cores: i32,
     pub memory_mib: i64,
     pub storage_gib: i64,
@@ -170,11 +171,10 @@ pub fn read_only_tool_catalog() -> Vec<ToolDefinition> {
 
 pub fn required_permission_for_tool(tool_name: &str) -> Result<Permission, AiError> {
     match tool_name {
-        "get_cluster_status" | "list_cluster_guests" | "list_available_templates" => {
-            Ok(Permission::ClusterRead)
-        }
+        "get_cluster_status" | "list_cluster_guests" => Ok(Permission::ClusterRead),
+        "list_available_templates" => Ok(Permission::ResourceCreate),
         "list_projects" => Ok(Permission::ProjectRead),
-        "list_project_resources" => Ok(Permission::ClusterRead),
+        "list_project_resources" => Ok(Permission::ProjectRead),
         "list_approvals" => Ok(Permission::ApprovalRead),
         "get_quota_summary" => Ok(Permission::QuotaRead),
         "get_task_status" => Ok(Permission::TaskRead),

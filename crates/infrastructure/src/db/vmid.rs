@@ -26,6 +26,9 @@ pub async fn allocate_next_vmid(
         r#"
         SELECT vmid FROM vmid_allocations
         WHERE status IN ('reserved', 'allocated')
+        UNION
+        SELECT vmid FROM resources
+        WHERE vmid IS NOT NULL AND observed_state NOT IN ('cancelled', 'deleted')
         "#,
     )
     .fetch_all(&mut **tx)

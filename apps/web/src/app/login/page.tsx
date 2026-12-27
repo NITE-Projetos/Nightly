@@ -21,7 +21,7 @@ export default function LoginPage() {
     setBusy(true);
     setError(null);
     try {
-      await api.devLogin("admin@nite.tec.br", "NITE Local Admin", "platform_admin");
+      await api.devLogin();
       qc.clear();
       router.replace("/");
     } catch (err) {

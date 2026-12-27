@@ -20,6 +20,86 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["admin_users_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/users/{user_id}/projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["admin_user_projects_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/users/{user_id}/quotas": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["admin_user_quotas_get"];
+        put: operations["admin_user_quotas_update"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/users/{user_id}/role": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["admin_user_role_update"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/users/{user_id}/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["admin_user_status_update"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/ai/chat": {
         parameters: {
             query?: never;
@@ -308,6 +388,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/members/{user_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["project_member_add"];
+        post?: never;
+        delete: operations["project_member_remove"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/quotas/reserve-test": {
         parameters: {
             query?: never;
@@ -380,6 +476,22 @@ export interface paths {
             cookie?: never;
         };
         get: operations["resources_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/resources/live": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["resources_live"];
         put?: never;
         post?: never;
         delete?: never;
@@ -480,6 +592,11 @@ export interface components {
         };
         ApprovalDecisionRequest: {
             note?: string;
+            /**
+             * Format: uuid
+             * @description ID of the OpenTofu plan task reviewed by the approver.
+             */
+            plan_task_id?: string | null;
         };
         ApprovalDto: {
             action_name: string;
@@ -496,6 +613,8 @@ export interface components {
             id: string;
             normalized_params: unknown;
             plan_output?: string | null;
+            /** Format: uuid */
+            plan_task_id?: string | null;
             /** Format: uuid */
             project_id?: string | null;
             requested_by_actor: string;
@@ -579,8 +698,10 @@ export interface components {
             node: string;
             os_type?: string | null;
             resource_type: string;
-            /** @description OpenSSH public key installed in the root account on a newly created LXC. */
+            /** @description OpenSSH public key installed in the LXC root account or VM Cloud-Init user. */
             ssh_public_key?: string | null;
+            /** @description Cloud-Init user for a VM cloned from a template. */
+            ssh_username?: string | null;
             /** Format: int64 */
             storage_gib: number;
             storage_pool?: string | null;
@@ -624,6 +745,7 @@ export interface components {
             /** Format: uuid */
             project_id: string;
             resource_type: string;
+            ssh_username?: string | null;
             /** Format: int64 */
             storage_gib: number;
             storage_pool: string;
@@ -837,6 +959,16 @@ export interface components {
             /** Format: uuid */
             task_id: string;
         };
+        TenantUserDto: {
+            /** Format: date-time */
+            created_at: string;
+            display_name: string;
+            email: string;
+            /** Format: uuid */
+            id: string;
+            role: string;
+            status: string;
+        };
         UpdateQuotaRequest: {
             /** Format: int32 */
             critical_threshold_pct: number;
@@ -853,6 +985,18 @@ export interface components {
             note?: string;
             /** Format: int32 */
             warn_threshold_pct: number;
+        };
+        UpdateUserRoleRequest: {
+            role: string;
+        };
+        UpdateUserStatusRequest: {
+            status: string;
+        };
+        UserProjectAccessDto: {
+            is_member: boolean;
+            is_owner: boolean;
+            /** Format: uuid */
+            project_id: string;
         };
     };
     responses: never;
@@ -882,6 +1026,142 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["QuotaSummaryDto"];
+                };
+            };
+        };
+    };
+    admin_users_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TenantUserDto"][];
+                };
+            };
+        };
+    };
+    admin_user_projects_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserProjectAccessDto"][];
+                };
+            };
+        };
+    };
+    admin_user_quotas_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QuotaSummaryDto"];
+                };
+            };
+        };
+    };
+    admin_user_quotas_update: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateQuotaRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QuotaSummaryDto"];
+                };
+            };
+        };
+    };
+    admin_user_role_update: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateUserRoleRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TenantUserDto"];
+                };
+            };
+        };
+    };
+    admin_user_status_update: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateUserStatusRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TenantUserDto"];
                 };
             };
         };
@@ -1298,6 +1578,46 @@ export interface operations {
             };
         };
     };
+    project_member_add: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    project_member_remove: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     quotas_reserve_test: {
         parameters: {
             query?: never;
@@ -1438,6 +1758,25 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ManagedResourceDto"][];
+                };
+            };
+        };
+    };
+    resources_live: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProxmoxGuestDto"][];
                 };
             };
         };

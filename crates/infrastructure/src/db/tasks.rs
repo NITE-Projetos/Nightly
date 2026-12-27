@@ -99,18 +99,20 @@ pub async fn create_task(
 pub async fn list_tasks(
     pool: &PgPool,
     tenant_id: Uuid,
+    project_ids: Option<Vec<Uuid>>,
     limit: i64,
 ) -> Result<Vec<TaskRecord>, InfraError> {
     let rows = sqlx::query(
         r#"
         SELECT * FROM tasks
-        WHERE tenant_id = $1
+        WHERE tenant_id = $1 AND ($3::uuid[] IS NULL OR project_id=ANY($3))
         ORDER BY created_at DESC
         LIMIT $2
         "#,
     )
     .bind(tenant_id)
     .bind(limit.clamp(1, 200))
+    .bind(project_ids)
     .fetch_all(pool)
     .await?;
 
@@ -259,6 +261,7 @@ pub async fn mark_task_succeeded(
         SET status = 'succeeded',
             progress_pct = 100,
             result = $2,
+            error_message = NULL,
             finished_at = NOW(),
             heartbeat_at = NOW(),
             updated_at = NOW()
@@ -286,6 +289,49 @@ pub async fn mark_task_succeeded(
     Ok(())
 }
 
+pub async fn save_task_checkpoint(
+    pool: &PgPool,
+    task_id: Uuid,
+    tenant_id: Uuid,
+    checkpoint: &serde_json::Value,
+) -> Result<(), InfraError> {
+    sqlx::query(
+        r#"
+        UPDATE tasks
+        SET result = $3,
+            heartbeat_at = NOW(),
+            updated_at = NOW()
+        WHERE id = $1 AND tenant_id = $2 AND status <> 'succeeded'
+        "#,
+    )
+    .bind(task_id)
+    .bind(tenant_id)
+    .bind(checkpoint)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Leaves an uncertain infrastructure operation eligible for another remote-state check.
+pub async fn mark_task_reconciliation_pending(
+    pool: &PgPool,
+    task_id: Uuid,
+    tenant_id: Uuid,
+    error_message: &str,
+) -> Result<(), InfraError> {
+    let safe_error = redact_secrets(error_message);
+    sqlx::query(
+        "UPDATE tasks SET status = 'running', error_message = $3, heartbeat_at = NOW(), updated_at = NOW() \
+         WHERE id = $1 AND tenant_id = $2 AND status <> 'succeeded'",
+    )
+    .bind(task_id)
+    .bind(tenant_id)
+    .bind(safe_error)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 pub async fn mark_task_failed(
     pool: &PgPool,
     task_id: Uuid,
@@ -294,7 +340,7 @@ pub async fn mark_task_failed(
 ) -> Result<(), InfraError> {
     let safe_err = redact_secrets(error_message);
     let mut tx = pool.begin().await?;
-    sqlx::query(
+    let updated = sqlx::query(
         r#"
         UPDATE tasks
         SET status = 'failed',
@@ -302,7 +348,7 @@ pub async fn mark_task_failed(
             finished_at = NOW(),
             heartbeat_at = NOW(),
             updated_at = NOW()
-        WHERE id = $1 AND tenant_id = $3
+        WHERE id = $1 AND tenant_id = $3 AND status <> 'succeeded'
         "#,
     )
     .bind(task_id)
@@ -311,22 +357,25 @@ pub async fn mark_task_failed(
     .execute(&mut *tx)
     .await?;
 
-    sqlx::query(
-        r#"
-        INSERT INTO task_events (task_id, tenant_id, status, progress_pct, message)
-        VALUES ($1, $2, 'failed', 100, $3)
-        "#,
-    )
-    .bind(task_id)
-    .bind(tenant_id)
-    .bind(&safe_err)
-    .execute(&mut *tx)
-    .await?;
+    if updated.rows_affected() > 0 {
+        sqlx::query(
+            r#"
+            INSERT INTO task_events (task_id, tenant_id, status, progress_pct, message)
+            VALUES ($1, $2, 'failed', 100, $3)
+            "#,
+        )
+        .bind(task_id)
+        .bind(tenant_id)
+        .bind(&safe_err)
+        .execute(&mut *tx)
+        .await?;
+    }
     tx.commit().await?;
     Ok(())
 }
 
 /// Recovers tasks left in `running` whose heartbeat expired beyond `stale_minutes`.
+/// Excludes `execute_approved_action`, which must go through remote-state reconciliation.
 pub async fn recover_stale_tasks(pool: &PgPool, stale_minutes: i64) -> Result<u64, InfraError> {
     let result = sqlx::query(
         r#"
@@ -336,6 +385,7 @@ pub async fn recover_stale_tasks(pool: &PgPool, stale_minutes: i64) -> Result<u6
             finished_at = NOW(),
             updated_at = NOW()
         WHERE status = 'running'
+          AND task_type <> 'execute_approved_action'
           AND heartbeat_at < NOW() - ($1::TEXT || ' minutes')::INTERVAL
         "#,
     )

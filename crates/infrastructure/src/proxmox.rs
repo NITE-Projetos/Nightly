@@ -42,6 +42,20 @@ impl ProxmoxConfig {
             .unwrap_or(false);
         id_ok && secret_ok && !self.urls.is_empty()
     }
+
+    pub fn unconfigured_for_endpoint(url: &str, timeout: Duration) -> Result<Self, InfraError> {
+        let parsed = Url::parse(url)
+            .map_err(|err| InfraError::Config(format!("invalid proxmox url '{url}': {err}")))?;
+        Ok(Self {
+            urls: vec![parsed],
+            api_token_id: None,
+            api_token_secret: None,
+            ca_cert_path: None,
+            insecure_skip_tls_verify: false,
+            timeout,
+            app_env: "development".to_string(),
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -112,6 +126,17 @@ struct PveStorageContentEntry {
 }
 
 #[derive(Debug, Deserialize)]
+struct PveVmCatalogEntry {
+    vmid: i64,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    template: Option<i64>,
+    #[serde(default)]
+    maxdisk: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
 struct PveNetworkEntry {
     iface: String,
     #[serde(rename = "type", default)]
@@ -140,12 +165,16 @@ struct CachedCatalog {
 /// read-only inventory endpoints (`/version`, `/cluster/status`, `/cluster/resources`,
 /// `/nodes/{node}/storage/local/content`, `/nodes/{node}/network`).
 /// No mutating HTTP verb exists on this client.
+type GuestIpCache =
+    Arc<RwLock<std::collections::HashMap<(String, String, i32), (Instant, Option<String>)>>>;
+
 #[derive(Clone)]
 pub struct ProxmoxReadOnlyClient {
     config: Arc<ProxmoxConfig>,
     http: Client,
     cache: Arc<RwLock<Option<CachedOverview>>>,
     catalog_cache: Arc<RwLock<Option<CachedCatalog>>>,
+    ip_cache: GuestIpCache,
     cache_ttl: Duration,
 }
 
@@ -183,6 +212,7 @@ impl ProxmoxReadOnlyClient {
             http,
             cache: Arc::new(RwLock::new(None)),
             catalog_cache: Arc::new(RwLock::new(None)),
+            ip_cache: Arc::new(RwLock::new(std::collections::HashMap::new())),
             cache_ttl: Duration::from_secs(10),
         })
     }
@@ -207,11 +237,14 @@ impl ProxmoxReadOnlyClient {
     /// Forces a fresh read-only `GET` poll across configured failover endpoints.
     pub async fn refresh(&self) -> ClusterOverview {
         let overview = self.fetch_uncached().await;
-        let mut guard = self.cache.write().await;
-        *guard = Some(CachedOverview {
-            fetched_at: Instant::now(),
-            overview: overview.clone(),
-        });
+        {
+            let mut guard = self.cache.write().await;
+            *guard = Some(CachedOverview {
+                fetched_at: Instant::now(),
+                overview: overview.clone(),
+            });
+        }
+        self.ip_cache.write().await.clear();
         overview
     }
 
@@ -431,7 +464,7 @@ impl ProxmoxReadOnlyClient {
         })
     }
 
-    /// Returns cached read-only catalog of LXC templates, ISOs, bridges, and pools (30s TTL).
+    /// Returns cached read-only catalog of LXC archives, VM templates, bridges, and pools.
     pub async fn get_catalog(&self) -> ClusterCatalog {
         {
             let guard = self.catalog_cache.read().await;
@@ -463,6 +496,38 @@ impl ProxmoxReadOnlyClient {
             .and_then(|s| Url::parse(s).ok())
         {
             for node in overview.nodes.iter().filter(|n| n.online) {
+                let vm_path = format!("/api2/json/nodes/{}/qemu", node.name);
+                match self
+                    .get_json::<PveEnvelope<Vec<PveVmCatalogEntry>>>(&active, &vm_path)
+                    .await
+                {
+                    Ok(env) => {
+                        for vm in env.data.into_iter().filter(|vm| vm.template == Some(1)) {
+                            let name = vm.name.unwrap_or_else(|| format!("VM {}", vm.vmid));
+                            let inferred_os_type = if name.to_ascii_lowercase().contains("ubuntu") {
+                                "ubuntu"
+                            } else {
+                                "debian"
+                            };
+                            templates.push(ProxmoxTemplateItem {
+                                volid: format!("vm-template:{}", vm.vmid),
+                                node: node.name.clone(),
+                                content_type: "vm-template".to_string(),
+                                format: name,
+                                size_bytes: vm.maxdisk,
+                                inferred_os_type: inferred_os_type.to_string(),
+                            });
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(node = %node.name, error = %redact_secrets(&err.to_string()), "Failed reading VM templates");
+                        message = Some(format!(
+                            "Leitura parcial dos templates de VM no nó {}: {}",
+                            node.name,
+                            redact_secrets(&err.to_string())
+                        ));
+                    }
+                }
                 let content_path = format!("/api2/json/nodes/{}/storage/local/content", node.name);
                 match self
                     .get_json::<PveEnvelope<Vec<PveStorageContentEntry>>>(&active, &content_path)
@@ -555,6 +620,85 @@ impl ProxmoxReadOnlyClient {
         catalog
     }
 
+    /// Best-effort read-only discovery of a running guest's primary non-loopback IPv4 address.
+    pub async fn fetch_guest_ipv4(
+        &self,
+        node: &str,
+        resource_type: &str,
+        vmid: i32,
+    ) -> Option<String> {
+        if !self.config.is_token_configured() {
+            return None;
+        }
+        let cache_key = (node.to_string(), resource_type.to_string(), vmid);
+        {
+            let guard = self.ip_cache.read().await;
+            if let Some((fetched_at, value)) = guard.get(&cache_key)
+                && fetched_at.elapsed() < Duration::from_secs(10)
+            {
+                return value.clone();
+            }
+        }
+
+        let cached_ep = {
+            let guard = self.cache.read().await;
+            guard
+                .as_ref()
+                .and_then(|c| c.overview.active_endpoint.as_deref())
+                .and_then(|s| Url::parse(s).ok())
+        };
+        let endpoints: Vec<Url> = if let Some(ep) = cached_ep {
+            vec![ep]
+        } else {
+            self.config.urls.clone()
+        };
+
+        let mut found: Option<String> = None;
+        for base in &endpoints {
+            let candidate = match resource_type {
+                "lxc" => {
+                    let path = format!("/api2/json/nodes/{node}/lxc/{vmid}/interfaces");
+                    match self
+                        .get_json::<PveEnvelope<Vec<serde_json::Value>>>(base, &path)
+                        .await
+                    {
+                        Ok(env) => extract_lxc_ipv4(&env.data),
+                        Err(err) => {
+                            tracing::debug!(vmid, %node, error = %redact_secrets(&err.to_string()), "Failed reading LXC interfaces");
+                            None
+                        }
+                    }
+                }
+                "vm" | "qemu" => {
+                    let path =
+                        format!("/api2/json/nodes/{node}/qemu/{vmid}/agent/network-get-interfaces");
+                    match self
+                        .get_json::<PveEnvelope<serde_json::Value>>(base, &path)
+                        .await
+                    {
+                        Ok(env) => env
+                            .data
+                            .get("result")
+                            .and_then(|v| v.as_array())
+                            .and_then(|ifaces| extract_qemu_agent_ipv4(ifaces)),
+                        Err(_) => None,
+                    }
+                }
+                _ => None,
+            };
+            if candidate.is_some() {
+                found = candidate;
+                break;
+            }
+        }
+
+        self.ip_cache
+            .write()
+            .await
+            .insert(cache_key, (Instant::now(), found.clone()));
+        found
+    }
+
     /// Exclusively performs HTTP `GET` requests.
     async fn get_json<T: DeserializeOwned>(&self, base: &Url, path: &str) -> Result<T, InfraError> {
         let token_id = self.config.api_token_id.as_deref().unwrap_or_default();
@@ -580,4 +724,57 @@ impl ProxmoxReadOnlyClient {
 
         Ok(response.json::<T>().await?)
     }
+}
+
+fn is_usable_ipv4(ip: &str) -> bool {
+    let trimmed = ip.trim();
+    !trimmed.is_empty()
+        && !trimmed.starts_with("127.")
+        && !trimmed.starts_with("169.254.")
+        && trimmed.parse::<std::net::Ipv4Addr>().is_ok()
+}
+
+fn extract_lxc_ipv4(ifaces: &[serde_json::Value]) -> Option<String> {
+    let mut ordered: Vec<&serde_json::Value> = ifaces
+        .iter()
+        .filter(|i| i["name"].as_str() != Some("lo"))
+        .collect();
+    if ordered.is_empty() {
+        ordered = ifaces.iter().collect();
+    }
+    for iface in ordered {
+        if let Some(addrs) = iface["ip-addresses"].as_array() {
+            for addr in addrs {
+                if addr["ip-address-type"].as_str() == Some("inet")
+                    && let Some(ip) = addr["ip-address"].as_str()
+                    && is_usable_ipv4(ip)
+                {
+                    return Some(ip.trim().to_string());
+                }
+            }
+        }
+        if let Some(inet) = iface["inet"].as_str()
+            && let Some(ip) = inet.split('/').next()
+            && is_usable_ipv4(ip)
+        {
+            return Some(ip.trim().to_string());
+        }
+    }
+    None
+}
+
+fn extract_qemu_agent_ipv4(ifaces: &[serde_json::Value]) -> Option<String> {
+    for iface in ifaces.iter().filter(|i| i["name"].as_str() != Some("lo")) {
+        if let Some(addrs) = iface["ip-addresses"].as_array() {
+            for addr in addrs {
+                if addr["ip-address-type"].as_str() == Some("ipv4")
+                    && let Some(ip) = addr["ip-address"].as_str()
+                    && is_usable_ipv4(ip)
+                {
+                    return Some(ip.trim().to_string());
+                }
+            }
+        }
+    }
+    None
 }

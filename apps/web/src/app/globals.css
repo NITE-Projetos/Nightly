@@ -93,3 +93,24 @@ body {
   background: rgba(255, 255, 255, 0.08);
   border-color: var(--nite-border-strong);
 }
+
+/* Native modal <dialog> scroll containment and dark theme presentation */
+dialog:modal {
+  margin: auto;
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--nite-border-strong);
+  border-radius: 0.75rem;
+  background: #0d111c;
+  color: var(--nite-text-primary);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+  padding: 0;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background-color: rgba(3, 6, 12, 0.72);
+  backdrop-filter: blur(4px);
+}

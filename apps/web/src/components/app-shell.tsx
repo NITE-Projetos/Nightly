@@ -11,20 +11,20 @@ import {
   Gauge,
   LogOut,
   Server,
-  ShieldAlert,
   ShieldCheck,
+  Users,
 } from "lucide-react";
 import { useEffect } from "react";
 import { api, ApiClientError } from "@/lib/api-client";
 
 const NAV_ITEMS = [
-  { href: "/", label: "Cluster", icon: Server },
+  { href: "/", label: "Cluster", icon: Server, adminOnly: true },
   { href: "/projects", label: "Projetos", icon: FolderKanban },
   { href: "/resources", label: "Recursos", icon: Boxes },
-  { href: "/approvals", label: "Aprovações", icon: ShieldAlert },
   { href: "/quotas", label: "Cotas", icon: Gauge },
   { href: "/ai", label: "IA Operacional", icon: Bot },
-  { href: "/audit", label: "Tarefas & Auditoria", icon: Activity },
+  { href: "/audit", label: "Histórico", icon: Activity },
+  { href: "/admin/users", label: "Usuários", icon: Users, adminOnly: true },
 ];
 
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -37,15 +37,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     queryFn: api.me,
     retry: false,
   });
-
-  const approvalsQuery = useQuery({
-    queryKey: ["approvals"],
-    queryFn: api.listApprovals,
-    enabled: Boolean(meQuery.data),
-    refetchInterval: 10_000,
-  });
-
-  const pendingCount = (approvalsQuery.data ?? []).filter((a) => a.status === "pending").length;
 
   useEffect(() => {
     if (meQuery.error instanceof ApiClientError && meQuery.error.status === 401) {
@@ -92,12 +83,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
           <div className="mt-3 flex items-center gap-1.5 rounded border border-[var(--nite-border-subtle)] bg-[var(--nite-surface-subtle)] px-2.5 py-1 text-[11px] text-[var(--nite-status-done)]">
             <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-            <span>Proxmox Read-Only (GET)</span>
+            <span>Acesso Microsoft Entra ID</span>
           </div>
         </div>
 
         <nav className="flex-1 space-y-1 p-3">
-          {NAV_ITEMS.map(({ href, label, icon: Icon }) => {
+          {NAV_ITEMS.filter((item) => !item.adminOnly || me.role === "admin").map(({ href, label, icon: Icon }) => {
             const active = pathname === href;
             return (
               <Link
@@ -115,11 +106,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   }`}
                 />
                 <span className="flex-1">{label}</span>
-                {href === "/approvals" && pendingCount > 0 && (
-                  <span className="rounded bg-[var(--nite-status-warning)]/20 px-1.5 py-0.5 font-mono text-[10px] text-[var(--nite-status-warning)]">
-                    {pendingCount}
-                  </span>
-                )}
               </Link>
             );
           })}
@@ -136,7 +122,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 {me.tenant_name}
               </span>
               <span className="rounded border border-[var(--nite-border-subtle)] px-2 py-0.5 font-mono text-[10px] text-[var(--nite-text-secondary)]">
-                {me.role}
+                {me.role === "admin" ? "Administrador" : "Usuário"}
               </span>
             </div>
           </div>

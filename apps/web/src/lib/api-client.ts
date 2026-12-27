@@ -3,6 +3,8 @@ import type { components } from "./api-types";
 export type HealthResponse = components["schemas"]["HealthResponse"];
 export type AuthConfigResponse = components["schemas"]["AuthConfigResponse"];
 export type MeResponse = components["schemas"]["MeResponse"];
+export type TenantUserDto = components["schemas"]["TenantUserDto"];
+export type UserProjectAccessDto = components["schemas"]["UserProjectAccessDto"];
 export type ClusterOverviewDto = components["schemas"]["ClusterOverviewDto"];
 export type ProxmoxNodeDto = components["schemas"]["ProxmoxNodeDto"];
 export type ProxmoxGuestDto = components["schemas"]["ProxmoxGuestDto"];
@@ -99,6 +101,31 @@ export const api = {
     setCsrfToken(null);
   },
   clusterOverview: () => request<ClusterOverviewDto>("/api/v1/cluster/overview"),
+  listLiveResources: () => request<ProxmoxGuestDto[]>("/api/v1/resources/live"),
+  listUsers: () => request<TenantUserDto[]>("/api/v1/admin/users"),
+  listUserProjects: (userId: string) =>
+    request<UserProjectAccessDto[]>(`/api/v1/admin/users/${userId}/projects`),
+  grantProjectAccess: (projectId: string, userId: string) =>
+    request<void>(`/api/v1/projects/${projectId}/members/${userId}`, { method: "PUT" }),
+  revokeProjectAccess: (projectId: string, userId: string) =>
+    request<void>(`/api/v1/projects/${projectId}/members/${userId}`, { method: "DELETE" }),
+  updateUserRole: (userId: string, role: "admin" | "user") =>
+    request<TenantUserDto>(`/api/v1/admin/users/${userId}/role`, {
+      method: "PUT",
+      body: JSON.stringify({ role }),
+    }),
+  updateUserStatus: (userId: string, status: "active" | "disabled") =>
+    request<TenantUserDto>(`/api/v1/admin/users/${userId}/status`, {
+      method: "PUT",
+      body: JSON.stringify({ status }),
+    }),
+  getUserQuotas: (userId: string) =>
+    request<QuotaSummaryDto>(`/api/v1/admin/users/${userId}/quotas`),
+  updateUserQuotas: (userId: string, body: UpdateQuotaRequest) =>
+    request<QuotaSummaryDto>(`/api/v1/admin/users/${userId}/quotas`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
   clusterCatalog: () => request<ClusterCatalogDto>("/api/v1/cluster/catalog"),
   provisioningStatus: () => request<ProvisioningStatusDto>("/api/v1/provisioning/status"),
   syncCluster: () => request<TaskDto>("/api/v1/cluster/sync", { method: "POST" }),
@@ -116,10 +143,10 @@ export const api = {
   listApprovals: () => request<ApprovalDto[]>("/api/v1/approvals"),
   planApproval: (approvalId: string) =>
     request<TaskDto>(`/api/v1/approvals/${approvalId}/plan`, { method: "POST" }),
-  approveApproval: (approvalId: string, note = "") =>
+  approveApproval: (approvalId: string, note = "", planTaskId?: string | null) =>
     request<ApproveExecutionResponse>(`/api/v1/approvals/${approvalId}/approve`, {
       method: "POST",
-      body: JSON.stringify({ note }),
+      body: JSON.stringify({ note, plan_task_id: planTaskId }),
     }),
   rejectApproval: (approvalId: string, note = "") =>
     request<ApprovalDto>(`/api/v1/approvals/${approvalId}/reject`, {

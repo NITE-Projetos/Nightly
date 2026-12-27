@@ -169,6 +169,12 @@ pub async fn upsert_user_and_nite_membership(
         .await?
     };
 
+    // New institutional users receive a small default allowance suitable for
+    // one minimal Alpine LXC. Existing administrator-defined limits are retained.
+    sqlx::query(
+        "INSERT INTO quota_policies (scope_type, scope_id, tenant_id, max_cpu_cores, max_memory_mib, max_storage_gib, max_vms, max_lxcs, max_applications, explicit_override, is_placeholder, note) VALUES ('user',$1,$2,1,512,4,0,1,0,FALSE,FALSE,'Cota inicial para um LXC Alpine mínimo') ON CONFLICT (scope_type, scope_id) DO NOTHING",
+    ).bind(user_id).bind(params.default_tenant_id).execute(&mut *tx).await?;
+
     tx.commit().await?;
 
     let role_str: String = role_row.get("role");
@@ -219,6 +225,7 @@ pub async fn create_session(
 pub async fn resolve_session(
     pool: &PgPool,
     raw_token: &str,
+    allow_dev_sessions: bool,
 ) -> Result<Option<AuthContext>, InfraError> {
     let token_hash = hash_session_token(raw_token);
     let row = sqlx::query(
@@ -239,9 +246,11 @@ pub async fn resolve_session(
         INNER JOIN tenants t ON t.id = s.active_tenant_id AND t.status = 'active'
         INNER JOIN tenant_memberships m ON m.tenant_id = t.id AND m.user_id = u.id
         WHERE s.token_hash = $1 AND s.expires_at > NOW()
+          AND ($2 OR u.issuer <> 'nightly-dev-local')
         "#,
     )
     .bind(token_hash)
+    .bind(allow_dev_sessions)
     .fetch_optional(pool)
     .await?;
 
@@ -278,12 +287,13 @@ pub async fn ensure_bootstrap_admin_role(
     let res = sqlx::query(
         r#"
         INSERT INTO tenant_memberships (tenant_id, user_id, role)
-        SELECT $1, u.id, 'platform_admin'
+        SELECT $1, u.id, 'admin'
         FROM users u
         WHERE LOWER(u.email) = LOWER($2)
+          AND u.issuer <> 'nightly-dev-local'
         ON CONFLICT (tenant_id, user_id) DO UPDATE
-        SET role = 'platform_admin'
-        WHERE tenant_memberships.role <> 'platform_admin'
+        SET role = 'admin'
+        WHERE tenant_memberships.role <> 'admin'
         "#,
     )
     .bind(tenant_id)
@@ -291,6 +301,177 @@ pub async fn ensure_bootstrap_admin_role(
     .execute(pool)
     .await?;
     Ok(res.rows_affected())
+}
+
+#[derive(Debug, Clone)]
+pub struct TenantUserRow {
+    pub id: Uuid,
+    pub email: String,
+    pub display_name: String,
+    pub status: String,
+    pub role: Role,
+    pub created_at: DateTime<Utc>,
+}
+
+pub async fn list_tenant_users(
+    pool: &PgPool,
+    tenant_id: Uuid,
+) -> Result<Vec<TenantUserRow>, InfraError> {
+    let rows = sqlx::query(
+        "SELECT u.id, u.email, u.display_name, u.status, m.role, u.created_at \
+         FROM tenant_memberships m JOIN users u ON u.id=m.user_id \
+         WHERE m.tenant_id=$1 ORDER BY u.display_name, u.email",
+    )
+    .bind(tenant_id)
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            let role_str: String = row.get("role");
+            Ok(TenantUserRow {
+                id: row.get("id"),
+                email: row.get("email"),
+                display_name: row.get("display_name"),
+                status: row.get("status"),
+                role: Role::parse(&role_str).ok_or_else(|| {
+                    DomainError::Internal(format!("invalid role in DB: {role_str}"))
+                })?,
+                created_at: row.get("created_at"),
+            })
+        })
+        .collect()
+}
+
+pub async fn set_tenant_user_role(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    user_id: Uuid,
+    new_role: Role,
+    bootstrap_admin_email: &str,
+    actor_id: Uuid,
+) -> Result<TenantUserRow, InfraError> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT id FROM tenants WHERE id=$1 FOR UPDATE")
+        .bind(tenant_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    let row = sqlx::query(
+        "SELECT u.email, m.role FROM tenant_memberships m \
+         JOIN users u ON u.id=m.user_id WHERE m.tenant_id=$1 AND m.user_id=$2 FOR UPDATE OF m",
+    )
+    .bind(tenant_id)
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| DomainError::NotFound("usuário não encontrado no tenant".into()))?;
+    let email: String = row.get("email");
+    let current_role: String = row.get("role");
+    if new_role == Role::User && email.eq_ignore_ascii_case(bootstrap_admin_email) {
+        return Err(
+            DomainError::Conflict("o administrador inicial não pode ser rebaixado".into()).into(),
+        );
+    }
+    if current_role == Role::Admin.as_str() && new_role == Role::User {
+        let admin_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM tenant_memberships m JOIN users u ON u.id=m.user_id
+             WHERE m.tenant_id=$1 AND m.role='admin' AND u.status='active'",
+        )
+        .bind(tenant_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if admin_count <= 1 {
+            return Err(DomainError::Conflict(
+                "o último administrador não pode ser rebaixado".into(),
+            )
+            .into());
+        }
+    }
+    sqlx::query("UPDATE tenant_memberships SET role=$3 WHERE tenant_id=$1 AND user_id=$2")
+        .bind(tenant_id)
+        .bind(user_id)
+        .bind(new_role.as_str())
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO audit_events (tenant_id,actor_kind,actor_id,action,policy_decision,correlation_id,payload,outcome)
+         VALUES ($1,'user',$2,'user_role_updated','allowed',$3,
+                 jsonb_build_object('user_id',$4::uuid,'role',$5::text),'succeeded')",
+    )
+    .bind(tenant_id)
+    .bind(actor_id.to_string())
+    .bind(user_id.to_string())
+    .bind(user_id)
+    .bind(new_role.as_str())
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    list_tenant_users(pool, tenant_id)
+        .await?
+        .into_iter()
+        .find(|user| user.id == user_id)
+        .ok_or_else(|| DomainError::Internal("usuário atualizado não encontrado".into()).into())
+}
+
+pub async fn set_tenant_user_status(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    user_id: Uuid,
+    active: bool,
+    bootstrap_admin_email: &str,
+    actor_id: Uuid,
+) -> Result<TenantUserRow, InfraError> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT id FROM tenants WHERE id=$1 FOR UPDATE")
+        .bind(tenant_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    let row = sqlx::query(
+        "SELECT u.email, u.status, m.role FROM tenant_memberships m JOIN users u ON u.id=m.user_id WHERE m.tenant_id=$1 AND m.user_id=$2 FOR UPDATE OF m, u",
+    ).bind(tenant_id).bind(user_id).fetch_optional(&mut *tx).await?
+      .ok_or_else(|| DomainError::NotFound("usuário não encontrado no tenant".into()))?;
+    let email: String = row.get("email");
+    let current_status: String = row.get("status");
+    let role: String = row.get("role");
+    if !active
+        && (role == Role::Admin.as_str() && email.eq_ignore_ascii_case(bootstrap_admin_email))
+    {
+        return Err(DomainError::Conflict(
+            "o administrador inicial não pode ser desativado".into(),
+        )
+        .into());
+    }
+    if !active && role == Role::Admin.as_str() && current_status == "active" {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM tenant_memberships m JOIN users u ON u.id=m.user_id WHERE m.tenant_id=$1 AND m.role='admin' AND u.status='active'",
+        ).bind(tenant_id).fetch_one(&mut *tx).await?;
+        if count <= 1 {
+            return Err(DomainError::Conflict(
+                "o último administrador não pode ser desativado".into(),
+            )
+            .into());
+        }
+    }
+    let status = if active { "active" } else { "disabled" };
+    sqlx::query("UPDATE users SET status=$2, updated_at=NOW() WHERE id=$1")
+        .bind(user_id)
+        .bind(status)
+        .execute(&mut *tx)
+        .await?;
+    if !active {
+        sqlx::query("DELETE FROM sessions WHERE user_id=$1")
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query(
+        "INSERT INTO audit_events (tenant_id,actor_kind,actor_id,action,policy_decision,correlation_id,payload,outcome) VALUES ($1,'user',$2,'user_status_updated','allowed',$3,jsonb_build_object('user_id',$4::uuid,'status',$5::text),'succeeded')",
+    ).bind(tenant_id).bind(actor_id.to_string()).bind(user_id.to_string()).bind(user_id).bind(status).execute(&mut *tx).await?;
+    tx.commit().await?;
+    list_tenant_users(pool, tenant_id)
+        .await?
+        .into_iter()
+        .find(|u| u.id == user_id)
+        .ok_or_else(|| DomainError::Internal("usuário atualizado não encontrado".into()).into())
 }
 
 pub async fn delete_session(pool: &PgPool, raw_token: &str) -> Result<(), InfraError> {

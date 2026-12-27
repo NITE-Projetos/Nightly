@@ -53,6 +53,33 @@ pub struct DevLoginRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct TenantUserDto {
+    pub id: Uuid,
+    pub email: String,
+    pub display_name: String,
+    pub status: String,
+    pub role: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UpdateUserRoleRequest {
+    pub role: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UpdateUserStatusRequest {
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct UserProjectAccessDto {
+    pub project_id: Uuid,
+    pub is_owner: bool,
+    pub is_member: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ProjectDto {
     pub id: Uuid,
     pub tenant_id: Uuid,
@@ -555,6 +582,7 @@ pub struct ManagedResourceDto {
     pub vmid: Option<i32>,
     pub node: Option<String>,
     pub template: String,
+    pub ssh_username: Option<String>,
     pub os_type: String,
     pub storage_pool: String,
     pub bridge: String,
@@ -582,6 +610,7 @@ impl From<ManagedResource> for ManagedResourceDto {
             vmid: v.vmid,
             node: v.node,
             template: v.template,
+            ssh_username: v.ssh_username,
             os_type: v.os_type,
             storage_pool: v.storage_pool,
             bridge: v.bridge,
@@ -610,8 +639,10 @@ pub struct CreateResourceRequest {
     pub storage_pool: Option<String>,
     pub bridge: Option<String>,
     pub ipv4_cidr: Option<String>,
-    /// OpenSSH public key installed in the root account on a newly created LXC.
+    /// OpenSSH public key installed in the LXC root account or VM Cloud-Init user.
     pub ssh_public_key: Option<String>,
+    /// Cloud-Init user for a VM cloned from a template.
+    pub ssh_username: Option<String>,
     pub cpu_cores: i32,
     pub memory_mib: i64,
     pub storage_gib: i64,
@@ -637,6 +668,7 @@ pub struct ApprovalDto {
     pub risk_level: String,
     pub summary: String,
     pub normalized_params: serde_json::Value,
+    pub plan_task_id: Option<Uuid>,
     pub plan_output: Option<String>,
     pub decision_note: Option<String>,
     pub status: String,
@@ -659,6 +691,7 @@ impl From<ApprovalRecord> for ApprovalDto {
             risk_level: v.risk_level,
             summary: v.summary,
             normalized_params: v.normalized_params,
+            plan_task_id: v.plan_task_id,
             plan_output: v.plan_output,
             decision_note: v.decision_note,
             status: v.status,
@@ -680,6 +713,8 @@ pub struct ProposeResourceResponse {
 pub struct ApprovalDecisionRequest {
     #[serde(default)]
     pub note: String,
+    /// ID of the OpenTofu plan task reviewed by the approver.
+    pub plan_task_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

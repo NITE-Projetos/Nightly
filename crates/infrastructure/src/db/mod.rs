@@ -60,7 +60,7 @@ pub async fn ensure_bootstrap_state(pool: &PgPool) -> Result<Uuid, InfraError> {
             2, 5, 10,
             80, 90,
             FALSE, TRUE,
-            'Política inicial configurável para testes em localhost (ajuste após levantar a capacidade real do cluster).'
+            'Cota inicial mínima: permite um LXC Alpine de 1 vCPU, 512 MiB e 4 GiB; ajuste conforme capacidade do cluster.'
         )
         ON CONFLICT (scope_type, scope_id) DO NOTHING
         "#,

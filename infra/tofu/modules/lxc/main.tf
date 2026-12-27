@@ -1,5 +1,10 @@
 # Nightly approved LXC module — unprivileged enforced unconditionally.
 resource "proxmox_virtual_environment_container" "this" {
+  # Power is managed by Day-2 actions; guest access and networking are set at creation.
+  lifecycle {
+    ignore_changes = [started, initialization, network_interface]
+  }
+
   node_name     = var.node_name
   vm_id         = var.vmid
   description   = var.description
@@ -39,7 +44,8 @@ resource "proxmox_virtual_environment_container" "this" {
     dynamic "user_account" {
       for_each = var.ssh_public_key == "" ? [] : [var.ssh_public_key]
       content {
-        keys = [user_account.value]
+        keys     = [user_account.value]
+        password = var.root_unlock_password != "" ? var.root_unlock_password : null
       }
     }
 

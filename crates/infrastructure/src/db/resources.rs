@@ -4,7 +4,9 @@ use sqlx::{PgPool, Row, postgres::PgRow};
 use uuid::Uuid;
 
 use crate::db::{
-    approvals::map_approval_row, quotas::get_tenant_quota_summary_in_tx, vmid::allocate_next_vmid,
+    approvals::map_approval_row,
+    quotas::{evaluate_quota_scopes_in_tx, lock_quota_tenant},
+    vmid::allocate_next_vmid,
 };
 use crate::error::InfraError;
 
@@ -18,6 +20,7 @@ pub fn map_resource_row(row: PgRow) -> ManagedResource {
         vmid: row.get("vmid"),
         node: row.get("node"),
         template: row.get("template"),
+        ssh_username: row.try_get("ssh_username").ok().flatten(),
         os_type: row.get("os_type"),
         storage_pool: row.get("storage_pool"),
         bridge: row.get("bridge"),
@@ -46,6 +49,7 @@ pub async fn list_resources(
             SELECT
                 r.id, r.tenant_id, r.project_id, r.name, r.resource_type, r.vmid, r.node,
                 r.template, r.os_type, r.storage_pool, r.bridge,
+                (SELECT ap.normalized_params->>'ssh_username' FROM approvals ap WHERE ap.resource_id = r.id AND ap.tenant_id = r.tenant_id AND ap.action_name = 'create_vm' ORDER BY ap.created_at DESC LIMIT 1) AS ssh_username,
                 COALESCE(a.cpu_cores, 0)::INT AS cpu_cores,
                 COALESCE(a.memory_mib, 0)::BIGINT AS memory_mib,
                 COALESCE(a.storage_gib, 0)::BIGINT AS storage_gib,
@@ -67,6 +71,7 @@ pub async fn list_resources(
             SELECT
                 r.id, r.tenant_id, r.project_id, r.name, r.resource_type, r.vmid, r.node,
                 r.template, r.os_type, r.storage_pool, r.bridge,
+                (SELECT ap.normalized_params->>'ssh_username' FROM approvals ap WHERE ap.resource_id = r.id AND ap.tenant_id = r.tenant_id AND ap.action_name = 'create_vm' ORDER BY ap.created_at DESC LIMIT 1) AS ssh_username,
                 COALESCE(a.cpu_cores, 0)::INT AS cpu_cores,
                 COALESCE(a.memory_mib, 0)::BIGINT AS memory_mib,
                 COALESCE(a.storage_gib, 0)::BIGINT AS storage_gib,
@@ -96,6 +101,7 @@ pub async fn get_resource(
         SELECT
             r.id, r.tenant_id, r.project_id, r.name, r.resource_type, r.vmid, r.node,
             r.template, r.os_type, r.storage_pool, r.bridge,
+            (SELECT ap.normalized_params->>'ssh_username' FROM approvals ap WHERE ap.resource_id = r.id AND ap.tenant_id = r.tenant_id AND ap.action_name = 'create_vm' ORDER BY ap.created_at DESC LIMIT 1) AS ssh_username,
             COALESCE(a.cpu_cores, 0)::INT AS cpu_cores,
             COALESCE(a.memory_mib, 0)::BIGINT AS memory_mib,
             COALESCE(a.storage_gib, 0)::BIGINT AS storage_gib,
@@ -129,6 +135,7 @@ pub struct ProposeCreateResourceParams {
     pub bridge: String,
     pub ipv4_cidr: Option<String>,
     pub ssh_public_key: Option<String>,
+    pub ssh_username: Option<String>,
     pub cpu_cores: i32,
     pub memory_mib: i64,
     pub storage_gib: i64,
@@ -139,6 +146,49 @@ pub struct ProposeCreateResourceParams {
 pub struct ProposedResourceOutcome {
     pub resource: ManagedResource,
     pub approval: ApprovalRecord,
+}
+
+// Both proposal paths hold the tenant lock until the approval and reservation commit.
+async fn reserve_resource_delta(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant_id: Uuid,
+    project_id: Uuid,
+    user_id: Option<Uuid>,
+    resource_type: &str,
+    delta: QuotaDelta,
+    expires_at: chrono::DateTime<Utc>,
+) -> Result<Uuid, InfraError> {
+    evaluate_quota_scopes_in_tx(tx, tenant_id, user_id, project_id, &delta).await?;
+
+    let operation_key = Uuid::new_v4().to_string();
+
+    let reservation_id: Uuid = sqlx::query(
+        r#"
+        INSERT INTO quota_reservations (
+            tenant_id, project_id, user_id, operation_key, resource_type,
+            delta_cpu_cores, delta_memory_mib, delta_storage_gib, delta_vms, delta_lxcs,
+            status, expires_at
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'active', $11)
+        RETURNING id
+        "#,
+    )
+    .bind(tenant_id)
+    .bind(project_id)
+    .bind(user_id)
+    .bind(&operation_key)
+    .bind(resource_type)
+    .bind(delta.cpu_cores)
+    .bind(delta.memory_mib)
+    .bind(delta.storage_gib)
+    .bind(delta.vms)
+    .bind(delta.lxcs)
+    .bind(expires_at)
+    .fetch_one(&mut **tx)
+    .await?
+    .get("id");
+
+    Ok(reservation_id)
 }
 
 /// Atomically locks tenant/project, reserves quota, allocates unique VMID (100+ VM, 200+ LXC,
@@ -185,16 +235,35 @@ pub async fn propose_create_resource(
         }
     }
 
+    let ssh_username = params
+        .ssh_username
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if params.resource_type == ResourceType::Vm && params.template.starts_with("vm-template:") {
+        if ssh_public_key.is_none() {
+            return Err(DomainError::Validation(
+                "chave pública SSH obrigatória para VM com Cloud-Init".into(),
+            )
+            .into());
+        }
+        if !ssh_username.is_some_and(|s| {
+            s.len() <= 32
+                && s.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+                && s.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+        }) {
+            return Err(DomainError::Validation(
+                "usuário SSH inválido para VM com Cloud-Init".into(),
+            )
+            .into());
+        }
+    }
+
     let mut tx = pool.begin().await?;
 
     // 1. Deterministic lock ordering: tenant -> project
-    let tenant_exists = sqlx::query("SELECT id FROM tenants WHERE id = $1 FOR UPDATE")
-        .bind(params.tenant_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-    if tenant_exists.is_none() {
-        return Err(DomainError::NotFound("tenant not found".to_string()).into());
-    }
+    lock_quota_tenant(&mut tx, params.tenant_id).await?;
 
     let project_exists =
         sqlx::query("SELECT id FROM projects WHERE id = $1 AND tenant_id = $2 FOR UPDATE")
@@ -208,15 +277,6 @@ pub async fn propose_create_resource(
         );
     }
 
-    // 2. Enforce effective quota and reserve delta
-    let summary = get_tenant_quota_summary_in_tx(
-        &mut tx,
-        params.tenant_id,
-        params.requested_by_user_id,
-        Some(params.project_id),
-    )
-    .await?;
-
     let delta = QuotaDelta {
         cpu_cores: params.cpu_cores,
         memory_mib: params.memory_mib,
@@ -224,41 +284,17 @@ pub async fn propose_create_resource(
         vms: i32::from(params.resource_type == ResourceType::Vm),
         lxcs: i32::from(params.resource_type == ResourceType::Lxc),
     };
-    nightly_policy::evaluate_reservation(
-        &summary.limits,
-        &summary.allocated,
-        &summary.reserved,
-        &delta,
-    )?;
-
-    let operation_key = format!("create-res-{}", Uuid::new_v4());
     let expires_at = Utc::now() + Duration::minutes(60);
-
-    let reservation_id: Uuid = sqlx::query(
-        r#"
-        INSERT INTO quota_reservations (
-            tenant_id, project_id, user_id, operation_key, resource_type,
-            delta_cpu_cores, delta_memory_mib, delta_storage_gib, delta_vms, delta_lxcs,
-            status, expires_at
-        )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'active', $11)
-        RETURNING id
-        "#,
+    let reservation_id = reserve_resource_delta(
+        &mut tx,
+        params.tenant_id,
+        params.project_id,
+        params.requested_by_user_id,
+        params.resource_type.as_str(),
+        delta,
+        expires_at,
     )
-    .bind(params.tenant_id)
-    .bind(params.project_id)
-    .bind(params.requested_by_user_id)
-    .bind(&operation_key)
-    .bind(params.resource_type.as_str())
-    .bind(delta.cpu_cores)
-    .bind(delta.memory_mib)
-    .bind(delta.storage_gib)
-    .bind(delta.vms)
-    .bind(delta.lxcs)
-    .bind(expires_at)
-    .fetch_one(&mut *tx)
-    .await?
-    .get("id");
+    .await?;
 
     // 3. Allocate unique VMID (100..=199 for VM, 200..=499 for LXC), skipping existing cluster IDs
     let vmid = allocate_next_vmid(
@@ -328,6 +364,7 @@ pub async fn propose_create_resource(
         "bridge": params.bridge,
         "ipv4_cidr": ipv4_value,
         "ssh_public_key": ssh_public_key,
+        "ssh_username": ssh_username,
         "cpu_cores": params.cpu_cores,
         "memory_mib": params.memory_mib,
         "storage_gib": params.storage_gib,
@@ -412,6 +449,10 @@ pub async fn propose_resource_action(
 
     let mut tx = pool.begin().await?;
 
+    if action_name == "resize_resource" {
+        lock_quota_tenant(&mut tx, params.tenant_id).await?;
+    }
+
     let res_row = sqlx::query(
         r#"
         SELECT
@@ -421,7 +462,7 @@ pub async fn propose_resource_action(
             COALESCE(a.memory_mib, 0)::BIGINT AS memory_mib,
             COALESCE(a.storage_gib, 0)::BIGINT AS storage_gib,
             r.desired_state, r.observed_state, r.tofu_state_key,
-            r.ipv4_address, r.domain, r.last_error, r.created_at, r.updated_at
+            r.ipv4_address, r.domain, r.last_error, r.created_by, r.created_at, r.updated_at
         FROM resources r
         LEFT JOIN resource_allocations a ON a.resource_id = r.id AND a.tenant_id = r.tenant_id
         WHERE r.tenant_id = $1 AND r.id = $2
@@ -434,6 +475,7 @@ pub async fn propose_resource_action(
     .await?
     .ok_or_else(|| DomainError::NotFound("recurso não encontrado neste tenant".to_string()))?;
 
+    let resource_owner: Option<Uuid> = res_row.get("created_by");
     let res = map_resource_row(res_row);
     if matches!(
         res.observed_state.as_str(),
@@ -457,9 +499,43 @@ pub async fn propose_resource_action(
         "hostname": res.name,
         "workspace": res.tofu_state_key,
     });
+    if res.resource_type == "lxc" || res.resource_type == "vm" {
+        let creation: Option<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT normalized_params->>'ssh_public_key', normalized_params->>'ssh_username', normalized_params->>'ipv4_cidr' FROM approvals WHERE tenant_id = $1 AND resource_id = $2 AND action_name = $3 ORDER BY created_at DESC LIMIT 1"
+        ).bind(params.tenant_id).bind(res.id).bind(if res.resource_type == "lxc" { "create_lxc" } else { "create_vm" }).fetch_optional(&mut *tx).await?;
+        normalized["ssh_public_key"] =
+            serde_json::json!(creation.as_ref().and_then(|c| c.0.as_deref()));
+        normalized["ssh_username"] =
+            serde_json::json!(creation.as_ref().and_then(|c| c.1.as_deref()));
+        normalized["ipv4_cidr"] = serde_json::json!(
+            creation
+                .as_ref()
+                .and_then(|c| c.2.as_deref())
+                .unwrap_or("dhcp")
+        );
+    }
 
     let summary = match action_name {
         "resize_resource" => {
+            let busy: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM approvals a
+                 WHERE a.tenant_id = $1 AND a.resource_id = $2 AND a.action_name = 'resize_resource'
+                   AND ((a.status = 'pending' AND a.expires_at > NOW())
+                     OR (a.status = 'approved' AND EXISTS (
+                       SELECT 1 FROM tasks t WHERE t.tenant_id = a.tenant_id
+                       AND t.idempotency_key = 'approval-exec-' || a.id::text
+                       AND t.status IN ('queued', 'running')))))",
+            )
+            .bind(params.tenant_id)
+            .bind(res.id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if busy {
+                return Err(DomainError::Conflict(
+                    "já existe resize pendente para este recurso".into(),
+                )
+                .into());
+            }
             let cpu = params.new_cpu_cores.unwrap_or(res.cpu_cores);
             let mem = params.new_memory_mib.unwrap_or(res.memory_mib);
             let disk = params.new_storage_gib.unwrap_or(res.storage_gib);
@@ -480,49 +556,22 @@ pub async fn propose_resource_action(
             let d_mem = (mem - res.memory_mib).max(0);
             let d_disk = (disk - res.storage_gib).max(0);
             if d_cpu > 0 || d_mem > 0 || d_disk > 0 {
-                let summary_q = get_tenant_quota_summary_in_tx(
+                let rid = reserve_resource_delta(
                     &mut tx,
                     params.tenant_id,
-                    params.requested_by_user_id,
-                    Some(res.project_id),
-                )
-                .await?;
-                nightly_policy::evaluate_reservation(
-                    &summary_q.limits,
-                    &summary_q.allocated,
-                    &summary_q.reserved,
-                    &QuotaDelta {
+                    res.project_id,
+                    resource_owner,
+                    &res.resource_type,
+                    QuotaDelta {
                         cpu_cores: d_cpu,
                         memory_mib: d_mem,
                         storage_gib: d_disk,
                         vms: 0,
                         lxcs: 0,
                     },
-                )?;
-                let op_key = format!("resize-res-{}", Uuid::new_v4());
-                let rid: Uuid = sqlx::query(
-                    r#"
-                    INSERT INTO quota_reservations (
-                        tenant_id, project_id, user_id, operation_key, resource_type,
-                        delta_cpu_cores, delta_memory_mib, delta_storage_gib, delta_vms, delta_lxcs,
-                        status, expires_at
-                    )
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, 0, 'active', $9)
-                    RETURNING id
-                    "#,
+                    expires_at,
                 )
-                .bind(params.tenant_id)
-                .bind(res.project_id)
-                .bind(params.requested_by_user_id)
-                .bind(&op_key)
-                .bind(&res.resource_type)
-                .bind(d_cpu)
-                .bind(d_mem)
-                .bind(d_disk)
-                .bind(expires_at)
-                .fetch_one(&mut *tx)
-                .await?
-                .get("id");
+                .await?;
                 reservation_id = Some(rid);
             }
 
@@ -533,8 +582,6 @@ pub async fn propose_resource_action(
             normalized["os_type"] = serde_json::json!(res.os_type);
             normalized["storage_pool"] = serde_json::json!(res.storage_pool);
             normalized["bridge"] = serde_json::json!(res.bridge);
-            normalized["ipv4_cidr"] =
-                serde_json::json!(res.ipv4_address.unwrap_or_else(|| "dhcp".to_string()));
 
             format!(
                 "Redimensionar {} (VMID {:?}) para {} vCPU, {} MiB RAM, {} GiB disco",
@@ -601,8 +648,33 @@ pub async fn mark_resource_provisioned(
     memory_mib: i64,
     storage_gib: i64,
 ) -> Result<(), InfraError> {
+    mark_resource_provisioned_with_state(
+        pool,
+        tenant_id,
+        resource_id,
+        reservation_id,
+        cpu_cores,
+        memory_mib,
+        storage_gib,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn mark_resource_provisioned_with_state(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    resource_id: Uuid,
+    reservation_id: Option<Uuid>,
+    cpu_cores: i32,
+    memory_mib: i64,
+    storage_gib: i64,
+    observed_power_state: Option<&str>,
+) -> Result<(), InfraError> {
     let mut tx = pool.begin().await?;
 
+    lock_quota_tenant(&mut tx, tenant_id).await?;
     let row = sqlx::query(
         "SELECT project_id, vmid FROM resources WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
     )
@@ -612,6 +684,30 @@ pub async fn mark_resource_provisioned(
     .await?;
     let project_id: Uuid = row.get("project_id");
     let vmid: Option<i32> = row.get("vmid");
+
+    sqlx::query(
+        r#"
+        UPDATE resources
+        SET observed_state = CASE
+                WHEN $3::text IS NOT NULL THEN $3::text
+                WHEN alloc.exists THEN observed_state
+                ELSE 'running'
+            END,
+            desired_state = CASE
+                WHEN alloc.exists THEN desired_state
+                ELSE COALESCE($3::text, 'running')
+            END,
+            last_error = NULL,
+            updated_at = NOW()
+        FROM (SELECT EXISTS (SELECT 1 FROM resource_allocations WHERE resource_id = $1)) alloc
+        WHERE id = $1 AND tenant_id = $2
+        "#,
+    )
+    .bind(resource_id)
+    .bind(tenant_id)
+    .bind(observed_power_state)
+    .execute(&mut *tx)
+    .await?;
 
     sqlx::query(
         r#"
@@ -633,21 +729,6 @@ pub async fn mark_resource_provisioned(
     .execute(&mut *tx)
     .await?;
 
-    sqlx::query(
-        r#"
-        UPDATE resources
-        SET observed_state = 'running',
-            desired_state = 'running',
-            last_error = NULL,
-            updated_at = NOW()
-        WHERE id = $1 AND tenant_id = $2
-        "#,
-    )
-    .bind(resource_id)
-    .bind(tenant_id)
-    .execute(&mut *tx)
-    .await?;
-
     if let Some(id) = vmid {
         sqlx::query("UPDATE vmid_allocations SET status = 'allocated' WHERE vmid = $1")
             .bind(id)
@@ -666,6 +747,112 @@ pub async fn mark_resource_provisioned(
     }
 
     tx.commit().await?;
+    Ok(())
+}
+
+pub async fn get_resource_allocation(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    resource_id: Uuid,
+) -> Result<Option<(i32, i64, i64)>, InfraError> {
+    let row = sqlx::query_as(
+        "SELECT cpu_cores, memory_mib, storage_gib FROM resource_allocations WHERE tenant_id = $1 AND resource_id = $2",
+    )
+    .bind(tenant_id)
+    .bind(resource_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row)
+}
+
+/// Safely marks a never-created resource as failed and releases its VMID and quota reservation
+/// only when PostgreSQL confirms no `resource_allocations` row exists.
+pub async fn fail_uncreated_resource_and_release(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    resource_id: Uuid,
+    reservation_id: Option<Uuid>,
+    message: &str,
+) -> Result<(), InfraError> {
+    let mut tx = pool.begin().await?;
+    lock_quota_tenant(&mut tx, tenant_id).await?;
+
+    let already_allocated: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM resource_allocations WHERE tenant_id = $1 AND resource_id = $2)",
+    )
+    .bind(tenant_id)
+    .bind(resource_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if already_allocated {
+        return Err(DomainError::Conflict(
+            "recurso já possui alocação confirmada; cota não pode ser liberada como falha de criação"
+                .to_string(),
+        )
+        .into());
+    }
+
+    sqlx::query(
+        r#"
+        UPDATE resources
+        SET desired_state = 'failed',
+            observed_state = 'failed',
+            vmid = NULL,
+            last_error = $3,
+            updated_at = NOW()
+        WHERE tenant_id = $1 AND id = $2
+        "#,
+    )
+    .bind(tenant_id)
+    .bind(resource_id)
+    .bind(message)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query(
+        r#"
+        UPDATE vmid_allocations
+        SET status = 'released', resource_id = NULL
+        WHERE tenant_id = $1 AND resource_id = $2 AND status = 'reserved'
+        "#,
+    )
+    .bind(tenant_id)
+    .bind(resource_id)
+    .execute(&mut *tx)
+    .await?;
+
+    if let Some(rid) = reservation_id {
+        sqlx::query(
+            r#"
+            UPDATE quota_reservations
+            SET status = 'released', updated_at = NOW()
+            WHERE id = $1 AND tenant_id = $2 AND status = 'active'
+            "#,
+        )
+        .bind(rid)
+        .bind(tenant_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn record_resize_failure(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    resource_id: Uuid,
+    message: &str,
+) -> Result<(), InfraError> {
+    sqlx::query(
+        "UPDATE resources SET last_error = $3, updated_at = NOW() WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant_id)
+    .bind(resource_id)
+    .bind(message)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -733,14 +920,184 @@ pub async fn mark_resource_deleted(
     .await?;
 
     if let Some(id) = vmid {
-        sqlx::query("UPDATE vmid_allocations SET status = 'released' WHERE vmid = $1")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "UPDATE vmid_allocations SET status = 'released', resource_id = NULL WHERE vmid = $1",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     }
+
+    sqlx::query(
+        r#"
+        UPDATE quota_reservations q
+        SET status = 'released', updated_at = NOW()
+        FROM approvals a
+        WHERE a.reservation_id = q.id
+          AND a.tenant_id = q.tenant_id
+          AND a.tenant_id = $2
+          AND a.resource_id = $1
+          AND q.status = 'active'
+        "#,
+    )
+    .bind(resource_id)
+    .bind(tenant_id)
+    .execute(&mut *tx)
+    .await?;
 
     tx.commit().await?;
     Ok(())
+}
+
+pub async fn update_resource_ipv4(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    resource_id: Uuid,
+    ipv4_address: &str,
+) -> Result<(), InfraError> {
+    sqlx::query(
+        "UPDATE resources SET ipv4_address = $3, updated_at = NOW() WHERE tenant_id = $1 AND id = $2",
+    )
+    .bind(tenant_id)
+    .bind(resource_id)
+    .bind(ipv4_address)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Reconciles Nightly resource rows against a connected read-only Proxmox overview:
+/// updates power/node drift, discovers live IPv4 addresses, and marks externally
+/// removed guests as `deleted` when their node is online and no creation is in flight.
+pub async fn reconcile_resources_with_cluster(
+    pool: &PgPool,
+    proxmox: &crate::ProxmoxReadOnlyClient,
+    overview: &nightly_domain::ClusterOverview,
+    tenant_id: Uuid,
+) -> Result<u64, InfraError> {
+    if !matches!(
+        overview.status,
+        nightly_domain::ClusterConnectionStatus::Connected
+    ) {
+        return Ok(0);
+    }
+
+    let guests_by_vmid: std::collections::HashMap<i32, &nightly_domain::ProxmoxGuestSummary> =
+        overview
+            .guests
+            .iter()
+            .filter_map(|g| i32::try_from(g.vmid).ok().map(|id| (id, g)))
+            .collect();
+    let online_nodes: std::collections::HashSet<&str> = overview
+        .nodes
+        .iter()
+        .filter(|n| n.online)
+        .map(|n| n.name.as_str())
+        .collect();
+
+    let resources = list_resources(pool, tenant_id, None).await?;
+    let mut updated = 0u64;
+
+    for r in resources {
+        if matches!(
+            r.observed_state.as_str(),
+            "cancelled" | "deleted" | "pending_approval"
+        ) {
+            continue;
+        }
+        let Some(vmid) = r.vmid else {
+            continue;
+        };
+
+        if let Some(guest) = guests_by_vmid.get(&vmid) {
+            if matches!(guest.status.as_str(), "running" | "stopped") {
+                if r.observed_state == "failed" && guest.status == "running" {
+                    sqlx::query(
+                        "UPDATE resources SET observed_state = 'running', desired_state = 'running', node = $3, last_error = NULL, updated_at = NOW() WHERE tenant_id = $1 AND id = $2",
+                    )
+                    .bind(tenant_id)
+                    .bind(r.id)
+                    .bind(&guest.node)
+                    .execute(pool)
+                    .await?;
+                    updated += 1;
+                } else if matches!(r.observed_state.as_str(), "running" | "stopped")
+                    && (r.observed_state != guest.status
+                        || r.node.as_deref() != Some(guest.node.as_str()))
+                {
+                    sqlx::query(
+                        "UPDATE resources SET observed_state = $3, node = $4, updated_at = NOW() WHERE tenant_id = $1 AND id = $2",
+                    )
+                    .bind(tenant_id)
+                    .bind(r.id)
+                    .bind(&guest.status)
+                    .bind(&guest.node)
+                    .execute(pool)
+                    .await?;
+                    updated += 1;
+                }
+            }
+
+            if guest.status == "running"
+                && let Some(ip) = proxmox
+                    .fetch_guest_ipv4(&guest.node, &r.resource_type, vmid)
+                    .await
+                && r.ipv4_address.as_deref() != Some(ip.as_str())
+            {
+                update_resource_ipv4(pool, tenant_id, r.id, &ip).await?;
+                updated += 1;
+            }
+        } else {
+            let node_online = r.node.as_deref().is_some_and(|n| online_nodes.contains(n));
+            if !node_online {
+                continue;
+            }
+            let creation_in_flight: bool = sqlx::query_scalar(
+                r#"
+                SELECT EXISTS (
+                    SELECT 1 FROM approvals a
+                    LEFT JOIN tasks t ON t.tenant_id = a.tenant_id AND t.idempotency_key = 'approval-exec-' || a.id::text
+                    WHERE a.tenant_id = $1 AND a.resource_id = $2
+                      AND a.action_name IN ('create_lxc', 'create_vm')
+                      AND (
+                          a.status = 'pending'
+                          OR (a.status = 'approved' AND (t.id IS NULL OR t.status IN ('queued', 'running')))
+                      )
+                )
+                "#,
+            )
+            .bind(tenant_id)
+            .bind(r.id)
+            .fetch_one(pool)
+            .await?;
+            if creation_in_flight {
+                continue;
+            }
+
+            mark_resource_deleted(pool, tenant_id, r.id).await?;
+            let _ = crate::db::audit::record_audit_event(
+                pool,
+                crate::db::audit::NewAuditEvent {
+                    tenant_id: Some(tenant_id),
+                    project_id: Some(r.project_id),
+                    resource_id: Some(r.id),
+                    task_id: None,
+                    approval_id: None,
+                    actor_kind: "system",
+                    actor_id: "nightly-proxmox-sync",
+                    action: "resource_deleted_externally_in_proxmox",
+                    policy_decision: "allowed",
+                    correlation_id: &r.id.to_string(),
+                    payload: serde_json::json!({ "vmid": vmid, "name": r.name }),
+                    outcome: "reconciled",
+                },
+            )
+            .await;
+            updated += 1;
+        }
+    }
+
+    Ok(updated)
 }
 
 pub async fn record_tofu_state_version(

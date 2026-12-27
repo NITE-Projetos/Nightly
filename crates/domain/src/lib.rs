@@ -5,31 +5,22 @@ use uuid::Uuid;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
-    PlatformAdmin,
-    TenantAdmin,
-    ProjectAdmin,
-    Developer,
-    Viewer,
+    Admin,
+    User,
 }
 
 impl Role {
     pub fn as_str(&self) -> &'static str {
         match self {
-            Role::PlatformAdmin => "platform_admin",
-            Role::TenantAdmin => "tenant_admin",
-            Role::ProjectAdmin => "project_admin",
-            Role::Developer => "developer",
-            Role::Viewer => "viewer",
+            Role::Admin => "admin",
+            Role::User => "user",
         }
     }
 
     pub fn parse(value: &str) -> Option<Self> {
         match value {
-            "platform_admin" => Some(Role::PlatformAdmin),
-            "tenant_admin" => Some(Role::TenantAdmin),
-            "project_admin" => Some(Role::ProjectAdmin),
-            "developer" => Some(Role::Developer),
-            "viewer" => Some(Role::Viewer),
+            "admin" => Some(Role::Admin),
+            "user" => Some(Role::User),
             _ => None,
         }
     }
@@ -53,6 +44,7 @@ pub enum Permission {
     ResourceDestroy,
     ApprovalRead,
     ApprovalDecide,
+    UserManage,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -357,6 +349,7 @@ pub struct ManagedResource {
     pub vmid: Option<i32>,
     pub node: Option<String>,
     pub template: String,
+    pub ssh_username: Option<String>,
     pub os_type: String,
     pub storage_pool: String,
     pub bridge: String,
@@ -385,6 +378,7 @@ pub struct ApprovalRecord {
     pub risk_level: String,
     pub summary: String,
     pub normalized_params: serde_json::Value,
+    pub plan_task_id: Option<Uuid>,
     pub plan_output: Option<String>,
     pub decision_note: Option<String>,
     pub status: String,
@@ -417,4 +411,58 @@ pub enum DomainError {
     },
     #[error("internal error: {0}")]
     Internal(String),
+}
+
+pub fn validate_vm_template_selection(
+    catalog: &ClusterCatalog,
+    node: &str,
+    template: &str,
+    storage_gib: i64,
+) -> Result<(), DomainError> {
+    let selected = catalog
+        .templates
+        .iter()
+        .find(|item| {
+            item.node == node && item.volid == template && item.content_type == "vm-template"
+        })
+        .ok_or_else(|| {
+            DomainError::Validation("selecione um template de VM disponível no nó escolhido".into())
+        })?;
+    if selected
+        .size_bytes
+        .is_some_and(|size| storage_gib.saturating_mul(1024 * 1024 * 1024) < size)
+    {
+        return Err(DomainError::Validation(
+            "disco solicitado é menor que o disco do template".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod vm_template_validation_tests {
+    use super::*;
+
+    #[test]
+    fn vm_template_must_match_node_and_fit_disk() {
+        let catalog = ClusterCatalog {
+            templates: vec![ProxmoxTemplateItem {
+                volid: "vm-template:900".into(),
+                node: "node-a".into(),
+                content_type: "vm-template".into(),
+                format: "vm".into(),
+                size_bytes: Some(20 * 1024 * 1024 * 1024),
+                inferred_os_type: "debian".into(),
+            }],
+            bridges: vec![],
+            storage_pools: vec![],
+            nodes: vec![],
+            message: None,
+            collected_at: Utc::now(),
+        };
+        assert!(validate_vm_template_selection(&catalog, "node-a", "vm-template:900", 20).is_ok());
+        assert!(validate_vm_template_selection(&catalog, "node-a", "vm-template:900", 19).is_err());
+        assert!(validate_vm_template_selection(&catalog, "node-b", "vm-template:900", 20).is_err());
+        assert!(validate_vm_template_selection(&catalog, "node-a", "vm-template:901", 20).is_err());
+    }
 }

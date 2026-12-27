@@ -62,10 +62,30 @@ pub struct EntraIdTokenClaims {
     pub iss: String,
     pub aud: String,
     pub sub: String,
+    pub tid: String,
     pub nonce: Option<String>,
     pub preferred_username: Option<String>,
     pub email: Option<String>,
     pub name: Option<String>,
+}
+
+pub fn verified_unijorge_email(claims: &EntraIdTokenClaims, tenant_id: &str) -> Result<String> {
+    if !claims.tid.eq_ignore_ascii_case(tenant_id) {
+        return Err(anyhow!("conta fora do tenant Microsoft autorizado"));
+    }
+    let email = claims
+        .email
+        .as_deref()
+        .or(claims.preferred_username.as_deref())
+        .ok_or_else(|| anyhow!("conta Microsoft sem e-mail institucional"))?
+        .trim();
+    let (local, domain) = email
+        .rsplit_once('@')
+        .ok_or_else(|| anyhow!("e-mail institucional inválido"))?;
+    if local.is_empty() || local.contains('@') || !domain.eq_ignore_ascii_case("unijorge.com.br") {
+        return Err(anyhow!("acesso restrito a contas @unijorge.com.br"));
+    }
+    Ok(email.to_ascii_lowercase())
 }
 
 pub async fn exchange_code_and_verify(
@@ -153,4 +173,30 @@ pub async fn exchange_code_and_verify(
     }
 
     Ok(decoded.claims)
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_only_institutional_account_from_configured_tenant() {
+        let mut claims = EntraIdTokenClaims {
+            iss: "issuer".into(),
+            aud: "client".into(),
+            sub: "subject".into(),
+            tid: "tenant-1".into(),
+            nonce: None,
+            preferred_username: Some("Student@Unijorge.com.br".into()),
+            email: None,
+            name: None,
+        };
+        assert_eq!(
+            verified_unijorge_email(&claims, "tenant-1").unwrap(),
+            "student@unijorge.com.br"
+        );
+        assert!(verified_unijorge_email(&claims, "tenant-2").is_err());
+        claims.email = Some("other@example.com".into());
+        assert!(verified_unijorge_email(&claims, "tenant-1").is_err());
+    }
 }

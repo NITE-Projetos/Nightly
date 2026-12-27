@@ -55,7 +55,22 @@ impl AppConfig {
         let database_url = env_or("DATABASE_URL", "postgres://nightly@127.0.0.1:5433/nightly");
         let json_logs = env_bool("JSON_LOGS", false);
         let dev_auth_bypass = env_bool("NIGHTLY_DEV_AUTH_BYPASS", false);
-        let bootstrap_admin_email = env_or("BOOTSTRAP_ADMIN_EMAIL", "admin@nite.tec.br");
+        let bootstrap_admin_email = env_or("BOOTSTRAP_ADMIN_EMAIL", "");
+        let valid_bootstrap_email =
+            bootstrap_admin_email
+                .trim()
+                .rsplit_once('@')
+                .is_some_and(|(local, domain)| {
+                    !local.is_empty()
+                        && !local.contains('@')
+                        && domain.eq_ignore_ascii_case("unijorge.com.br")
+                });
+        if !bootstrap_admin_email.is_empty() && !valid_bootstrap_email {
+            anyhow::bail!("BOOTSTRAP_ADMIN_EMAIL deve ser uma conta @unijorge.com.br");
+        }
+        if app_env.eq_ignore_ascii_case("production") && bootstrap_admin_email.is_empty() {
+            anyhow::bail!("BOOTSTRAP_ADMIN_EMAIL é obrigatório em production");
+        }
         let session_ttl_hours = env_or("SESSION_TTL_HOURS", "24")
             .parse::<i64>()
             .unwrap_or(24)
@@ -127,6 +142,11 @@ impl AppConfig {
                 "http://localhost:3001/api/v1/auth/oidc/callback",
             ),
         };
+        if app_env.eq_ignore_ascii_case("production") && !entra.is_configured() {
+            anyhow::bail!(
+                "ENTRA_TENANT_ID, ENTRA_CLIENT_ID e ENTRA_REDIRECT_URI são obrigatórios em production"
+            );
+        }
 
         let ai = AiProvidersConfig {
             routing_mode: env_or("AI_ROUTING_MODE", "external-first"),

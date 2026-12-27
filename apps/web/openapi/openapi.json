@@ -40,6 +40,183 @@
         }
       }
     },
+    "/api/v1/admin/users": {
+      "get": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "admin_users_list",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TenantUserDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/users/{user_id}/projects": {
+      "get": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "admin_user_projects_list",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/UserProjectAccessDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/users/{user_id}/quotas": {
+      "get": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "admin_user_quotas_get",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuotaSummaryDto"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "admin_user_quotas_update",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateQuotaRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuotaSummaryDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/users/{user_id}/role": {
+      "put": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "admin_user_role_update",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateUserRoleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TenantUserDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/users/{user_id}/status": {
+      "put": {
+        "tags": ["routes"],
+        "operationId": "admin_user_status_update",
+        "parameters": [{"name":"user_id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}],
+        "requestBody": {"content":{"application/json":{"schema":{"$ref":"#/components/schemas/UpdateUserStatusRequest"}}},"required":true},
+        "responses": {"200":{"description":"","content":{"application/json":{"schema":{"$ref":"#/components/schemas/TenantUserDto"}}}}}
+      }
+    },
     "/api/v1/ai/chat": {
       "post": {
         "tags": [
@@ -551,6 +728,70 @@
         }
       }
     },
+    "/api/v1/projects/{project_id}/members/{user_id}": {
+      "put": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "project_member_add",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "project_member_remove",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          }
+        }
+      }
+    },
     "/api/v1/projects/{project_id}/quotas/reserve-test": {
       "post": {
         "tags": [
@@ -740,6 +981,29 @@
                   "type": "array",
                   "items": {
                     "$ref": "#/components/schemas/ManagedResourceDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/resources/live": {
+      "get": {
+        "tags": [
+          "routes"
+        ],
+        "operationId": "resources_live",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ProxmoxGuestDto"
                   }
                 }
               }
@@ -998,6 +1262,14 @@
         "properties": {
           "note": {
             "type": "string"
+          },
+          "plan_task_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "ID of the OpenTofu plan task reviewed by the approver."
           }
         }
       },
@@ -1057,6 +1329,13 @@
               "string",
               "null"
             ]
+          },
+          "plan_task_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
           },
           "project_id": {
             "type": [
@@ -1397,7 +1676,14 @@
               "string",
               "null"
             ],
-            "description": "OpenSSH public key installed in the root account on a newly created LXC."
+            "description": "OpenSSH public key installed in the LXC root account or VM Cloud-Init user."
+          },
+          "ssh_username": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Cloud-Init user for a VM cloned from a template."
           },
           "storage_gib": {
             "type": "integer",
@@ -1562,6 +1848,12 @@
           },
           "resource_type": {
             "type": "string"
+          },
+          "ssh_username": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "storage_gib": {
             "type": "integer",
@@ -2266,6 +2558,39 @@
           }
         }
       },
+      "TenantUserDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "email",
+          "display_name",
+          "status",
+          "role",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "role": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
       "UpdateQuotaRequest": {
         "type": "object",
         "required": [
@@ -2308,6 +2633,42 @@
           "warn_threshold_pct": {
             "type": "integer",
             "format": "int32"
+          }
+        }
+      },
+      "UpdateUserRoleRequest": {
+        "type": "object",
+        "required": [
+          "role"
+        ],
+        "properties": {
+          "role": {
+            "type": "string"
+          }
+        }
+      },
+      "UpdateUserStatusRequest": {
+        "type": "object",
+        "required": ["status"],
+        "properties": {"status":{"type":"string"}}
+      },
+      "UserProjectAccessDto": {
+        "type": "object",
+        "required": [
+          "project_id",
+          "is_owner",
+          "is_member"
+        ],
+        "properties": {
+          "is_member": {
+            "type": "boolean"
+          },
+          "is_owner": {
+            "type": "boolean"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
           }
         }
       }

@@ -8,6 +8,8 @@ import { api } from "@/lib/api-client";
 
 export default function QuotasPage() {
   const qc = useQueryClient();
+  const meQuery = useQuery({ queryKey: ["me"], queryFn: api.me, retry: false });
+  const isAdmin = meQuery.data?.role === "admin";
   const quotasQuery = useQuery({ queryKey: ["quotas"], queryFn: api.getQuotas });
   const projectsQuery = useQuery({ queryKey: ["projects"], queryFn: api.listProjects });
 
@@ -92,7 +94,7 @@ export default function QuotasPage() {
         <p className="font-mono text-xs uppercase tracking-widest text-[var(--nite-brand-accent)]">
           Governança & Capacidade
         </p>
-        <h1 className="nite-metal-text font-heading text-3xl font-bold">Cotas Configuráveis</h1>
+        <h1 className="nite-metal-text font-heading text-3xl font-bold">Cotas</h1>
       </div>
 
       {q?.is_placeholder && (
@@ -134,7 +136,7 @@ export default function QuotasPage() {
         })}
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-2">
+      {isAdmin && <div className="grid gap-6 lg:grid-cols-2">
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -213,7 +215,7 @@ export default function QuotasPage() {
             Testar Reserva no Banco + Fila
           </button>
         </div>
-      </div>
+      </div>}
     </AppShell>
   );
 }

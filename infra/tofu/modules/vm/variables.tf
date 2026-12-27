@@ -25,6 +25,30 @@ variable "iso_volid" {
   description = "Optional installer ISO volume ID (e.g. local:iso/debian-13.5.0-amd64-DVD-1.iso)."
 }
 
+variable "template_vmid" {
+  type        = number
+  default     = 0
+  description = "Proxmox VM template ID; zero retains the legacy ISO path."
+}
+
+variable "ssh_public_key" {
+  type        = string
+  default     = ""
+  description = "OpenSSH public key for the cloned VM Cloud-Init user."
+}
+
+variable "ssh_username" {
+  type        = string
+  default     = ""
+  description = "Cloud-Init login user for a cloned VM."
+}
+
+variable "ipv4_cidr" {
+  type        = string
+  default     = "dhcp"
+  description = "IPv4 configuration for the cloned VM."
+}
+
 variable "datastore_id" {
   type        = string
   default     = "local-zfs"

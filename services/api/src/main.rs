@@ -35,11 +35,18 @@ use utoipa::OpenApi;
         routes::dev_login,
         routes::logout,
         routes::me,
+        routes::admin_users_list,
+        routes::admin_user_role_update,
+        routes::admin_user_status_update,
+        routes::admin_user_projects_list,
+        routes::admin_user_quotas_get,
+        routes::admin_user_quotas_update,
         routes::cluster_overview,
         routes::cluster_catalog,
         routes::cluster_sync,
         routes::provisioning_status,
         routes::resources_list,
+        routes::resources_live,
         routes::project_resources_list,
         routes::project_resources_propose,
         routes::resource_action_propose,
@@ -50,6 +57,8 @@ use utoipa::OpenApi;
         routes::projects_list,
         routes::projects_create,
         routes::projects_get,
+        routes::project_member_add,
+        routes::project_member_remove,
         routes::quotas_get,
         routes::admin_quotas_update,
         routes::quotas_reserve_test,
@@ -66,6 +75,10 @@ use utoipa::OpenApi;
         AuthConfigResponse,
         MeResponse,
         DevLoginRequest,
+        TenantUserDto,
+        UpdateUserRoleRequest,
+        UpdateUserStatusRequest,
+        UserProjectAccessDto,
         ProjectDto,
         CreateProjectRequest,
         QuotaLimitsDto,
@@ -129,6 +142,10 @@ async fn main() -> Result<()> {
 
     let pool = db::connect_pool(&config.database_url, 20).await?;
     db::run_migrations(&pool).await?;
+    if args.iter().any(|arg| arg == "--migrate-only") {
+        println!("Database migrations are up to date.");
+        return Ok(());
+    }
     let default_tenant_id = db::ensure_bootstrap_state(&pool).await?;
     let promoted = db::auth::ensure_bootstrap_admin_role(
         &pool,
@@ -139,7 +156,7 @@ async fn main() -> Result<()> {
     if promoted > 0 {
         tracing::info!(
             promoted_count = promoted,
-            "Promoted existing bootstrap admin user to platform_admin"
+            "Promoted existing bootstrap admin user to admin"
         );
     }
     ApalisPostgresQueue::setup(&pool).await?;
@@ -209,6 +226,23 @@ async fn main() -> Result<()> {
         .route("/api/v1/auth/dev-login", post(routes::dev_login))
         .route("/api/v1/auth/logout", post(routes::logout))
         .route("/api/v1/me", get(routes::me))
+        .route("/api/v1/admin/users", get(routes::admin_users_list))
+        .route(
+            "/api/v1/admin/users/{user_id}/status",
+            put(routes::admin_user_status_update),
+        )
+        .route(
+            "/api/v1/admin/users/{user_id}/projects",
+            get(routes::admin_user_projects_list),
+        )
+        .route(
+            "/api/v1/admin/users/{user_id}/role",
+            put(routes::admin_user_role_update),
+        )
+        .route(
+            "/api/v1/admin/users/{user_id}/quotas",
+            get(routes::admin_user_quotas_get).put(routes::admin_user_quotas_update),
+        )
         .route("/api/v1/cluster/overview", get(routes::cluster_overview))
         .route("/api/v1/cluster/catalog", get(routes::cluster_catalog))
         .route("/api/v1/cluster/sync", post(routes::cluster_sync))
@@ -217,6 +251,7 @@ async fn main() -> Result<()> {
             get(routes::provisioning_status),
         )
         .route("/api/v1/resources", get(routes::resources_list))
+        .route("/api/v1/resources/live", get(routes::resources_live))
         .route(
             "/api/v1/resources/{resource_id}/actions",
             post(routes::resource_action_propose),
@@ -237,6 +272,10 @@ async fn main() -> Result<()> {
         .route(
             "/api/v1/projects",
             get(routes::projects_list).post(routes::projects_create),
+        )
+        .route(
+            "/api/v1/projects/{project_id}/members/{user_id}",
+            put(routes::project_member_add).delete(routes::project_member_remove),
         )
         .route("/api/v1/projects/{project_id}", get(routes::projects_get))
         .route(

@@ -1,13 +1,20 @@
 "use client";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useRouter } from "next/navigation";
 import { AlertTriangle, CheckCircle2, Cpu, HardDrive, RefreshCw, Server, ShieldCheck } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AppShell } from "@/components/app-shell";
 import { api, formatBytes, type TaskEventDto } from "@/lib/api-client";
 
 export default function ClusterPage() {
   const qc = useQueryClient();
+  const router = useRouter();
+  const meQuery = useQuery({ queryKey: ["me"], queryFn: api.me, retry: false });
+  const isAdmin = meQuery.data?.role === "admin";
+  useEffect(() => {
+    if (meQuery.data && !isAdmin) router.replace("/projects");
+  }, [meQuery.data, isAdmin, router]);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const [syncProgress, setSyncProgress] = useState<number | null>(null);
   const [syncing, setSyncing] = useState(false);
@@ -16,6 +23,7 @@ export default function ClusterPage() {
     queryKey: ["cluster-overview"],
     queryFn: api.clusterOverview,
     refetchInterval: 15_000,
+    enabled: isAdmin,
   });
 
   async function handleSync() {
@@ -58,6 +66,8 @@ export default function ClusterPage() {
       : ov?.status === "unconfigured"
         ? "text-[var(--nite-status-warning)] border-[var(--nite-status-warning)]/30 bg-[var(--nite-status-warning)]/10"
         : "text-[var(--nite-status-error)] border-[var(--nite-status-error)]/30 bg-[var(--nite-status-error)]/10";
+
+  if (!isAdmin) return null;
 
   return (
     <AppShell>

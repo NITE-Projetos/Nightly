@@ -45,6 +45,231 @@ async fn create_test_tenant(pool: &sqlx::PgPool, prefix: &str) -> Uuid {
 }
 
 #[tokio::test]
+async fn individual_user_quotas_are_isolated_and_tenant_cap_still_applies() {
+    use nightly_infrastructure::db::quotas::{
+        get_user_quota_summary, upsert_tenant_quota_policy, upsert_user_quota_policy,
+    };
+    let pool = setup_test_pool().await;
+    let tenant = create_test_tenant(&pool, "individual-quota").await;
+    let users: Vec<Uuid> = {
+        let mut ids = Vec::new();
+        for label in ["a", "b"] {
+            let email = format!("{}-{}@unijorge.com.br", label, Uuid::new_v4());
+            let id: Uuid = sqlx::query_scalar(
+                "INSERT INTO users (issuer,subject,email,display_name) VALUES ('test',$1,$1,$1) RETURNING id",
+            )
+            .bind(&email)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO tenant_memberships (tenant_id,user_id,role) VALUES ($1,$2,'user')",
+            )
+            .bind(tenant)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+            ids.push(id);
+        }
+        ids
+    };
+    let projects = [
+        create_project(&pool, tenant, "one", "One", "", Some(users[0]))
+            .await
+            .unwrap(),
+        create_project(&pool, tenant, "two", "Two", "", Some(users[1]))
+            .await
+            .unwrap(),
+    ];
+    let limits = QuotaLimits {
+        max_cpu_cores: 2,
+        max_memory_mib: 4096,
+        max_storage_gib: 100,
+        max_vms: 4,
+        max_lxcs: 4,
+        max_applications: Some(4),
+        warn_threshold_pct: 80,
+        critical_threshold_pct: 90,
+    };
+    let mut tenant_limits = limits;
+    tenant_limits.max_cpu_cores = 4;
+    upsert_tenant_quota_policy(&pool, tenant, &tenant_limits, "tenant", users[0])
+        .await
+        .unwrap();
+    for user in &users {
+        upsert_user_quota_policy(&pool, tenant, *user, &limits, "individual", users[0])
+            .await
+            .unwrap();
+    }
+    let reserve = |user_id, project_id, cpu_cores| ReserveQuotaParams {
+        tenant_id: tenant,
+        project_id,
+        user_id: Some(user_id),
+        resource_type: ResourceType::Lxc,
+        cpu_cores,
+        memory_mib: 512,
+        storage_gib: 5,
+        idempotency_key: Uuid::new_v4().to_string(),
+        ttl_minutes: 5,
+    };
+    reserve_quota_and_create_task(&pool, reserve(users[0], projects[0].id, 2))
+        .await
+        .unwrap();
+    assert!(
+        reserve_quota_and_create_task(&pool, reserve(users[0], projects[0].id, 1))
+            .await
+            .is_err()
+    );
+    reserve_quota_and_create_task(&pool, reserve(users[1], projects[1].id, 2))
+        .await
+        .unwrap();
+    let mut raised_user_limit = limits;
+    raised_user_limit.max_cpu_cores = 3;
+    upsert_user_quota_policy(
+        &pool,
+        tenant,
+        users[0],
+        &raised_user_limit,
+        "raised",
+        users[0],
+    )
+    .await
+    .unwrap();
+    assert!(
+        reserve_quota_and_create_task(&pool, reserve(users[0], projects[0].id, 1))
+            .await
+            .is_err()
+    );
+    let a = get_user_quota_summary(&pool, tenant, users[0])
+        .await
+        .unwrap();
+    let b = get_user_quota_summary(&pool, tenant, users[1])
+        .await
+        .unwrap();
+    assert_eq!(a.reserved.cpu_cores, 2);
+    assert_eq!(b.reserved.cpu_cores, 2);
+    assert_eq!(a.limits.max_cpu_cores, 3);
+}
+
+#[tokio::test]
+async fn role_changes_preserve_bootstrap_and_last_admin() {
+    use nightly_domain::Role;
+    use nightly_infrastructure::db::auth::set_tenant_user_role;
+    let pool = setup_test_pool().await;
+    let tenant = create_test_tenant(&pool, "roles").await;
+    let bootstrap_email = format!("bootstrap-{}@unijorge.com.br", Uuid::new_v4());
+    let other_email = format!("other-{}@unijorge.com.br", Uuid::new_v4());
+    let bootstrap: Uuid = sqlx::query_scalar("INSERT INTO users (issuer,subject,email,display_name) VALUES ('test',$1,$1,'Bootstrap') RETURNING id")
+        .bind(&bootstrap_email).fetch_one(&pool).await.unwrap();
+    let other: Uuid = sqlx::query_scalar("INSERT INTO users (issuer,subject,email,display_name) VALUES ('test',$1,$1,'Other') RETURNING id")
+        .bind(&other_email).fetch_one(&pool).await.unwrap();
+    for (user, role) in [(bootstrap, "admin"), (other, "user")] {
+        sqlx::query("INSERT INTO tenant_memberships (tenant_id,user_id,role) VALUES ($1,$2,$3)")
+            .bind(tenant)
+            .bind(user)
+            .bind(role)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    assert!(
+        set_tenant_user_role(
+            &pool,
+            tenant,
+            bootstrap,
+            Role::User,
+            &bootstrap_email,
+            bootstrap
+        )
+        .await
+        .is_err()
+    );
+    set_tenant_user_role(
+        &pool,
+        tenant,
+        other,
+        Role::Admin,
+        &bootstrap_email,
+        bootstrap,
+    )
+    .await
+    .unwrap();
+    set_tenant_user_role(
+        &pool,
+        tenant,
+        other,
+        Role::User,
+        &bootstrap_email,
+        bootstrap,
+    )
+    .await
+    .unwrap();
+    assert!(
+        set_tenant_user_role(&pool, tenant, bootstrap, Role::User, "", bootstrap)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn bootstrap_promotes_only_microsoft_identity_when_dev_copy_exists() {
+    use nightly_infrastructure::db::auth::ensure_bootstrap_admin_role;
+
+    let pool = setup_test_pool().await;
+    let tenant = create_test_tenant(&pool, "bootstrap-identity").await;
+    let email = format!("bootstrap-{}@unijorge.com.br", Uuid::new_v4());
+    let microsoft_issuer = "https://login.microsoftonline.com/test-tenant/v2.0";
+
+    for issuer in [microsoft_issuer, "nightly-dev-local"] {
+        let user_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (issuer, subject, email, display_name) VALUES ($1, $2, $3, 'Bootstrap') RETURNING id",
+        )
+        .bind(issuer)
+        .bind(format!("{issuer}-{email}"))
+        .bind(&email)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO tenant_memberships (tenant_id, user_id, role) VALUES ($1, $2, 'user')",
+        )
+        .bind(tenant)
+        .bind(user_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    assert_eq!(
+        ensure_bootstrap_admin_role(&pool, tenant, &email)
+            .await
+            .unwrap(),
+        1
+    );
+    let rows = sqlx::query(
+        "SELECT u.issuer, m.role FROM users u JOIN tenant_memberships m ON m.user_id=u.id WHERE m.tenant_id=$1 ORDER BY u.issuer",
+    )
+    .bind(tenant)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        let issuer: String = row.get("issuer");
+        let role: String = row.get("role");
+        assert_eq!(
+            role,
+            if issuer == microsoft_issuer {
+                "admin"
+            } else {
+                "user"
+            }
+        );
+    }
+}
+
+#[tokio::test]
 async fn cross_tenant_isolation_blocks_foreign_project_reads() {
     let pool = setup_test_pool().await;
     let tenant_a = create_test_tenant(&pool, "iso-a").await;
@@ -266,6 +491,15 @@ async fn proxmox_read_only_client_fails_over_and_parses_cluster_state() {
                     ]
                 }))
             }),
+        )
+        .route(
+            "/api2/json/nodes/datacenter01/qemu",
+            get(|| async {
+                Json(serde_json::json!({"data": [
+                    {"vmid": 900, "name": "debian-template", "template": 1, "maxdisk": 8589934592_i64},
+                    {"vmid": 901, "name": "regular-vm", "template": 0, "maxdisk": 8589934592_i64}
+                ]}))
+            }),
         );
     let l2 = TcpListener::bind("127.0.0.1:0").await.expect("bind node2");
     let addr2 = l2.local_addr().unwrap();
@@ -312,6 +546,21 @@ async fn proxmox_read_only_client_fails_over_and_parses_cluster_state() {
     assert_eq!(overview.guests[0].vmid, 105);
     assert_eq!(overview.guests[1].vmid, 201);
     assert_eq!(overview.storages.len(), 1);
+    let catalog = client.get_catalog().await;
+    assert!(
+        catalog
+            .templates
+            .iter()
+            .any(|t| t.volid == "vm-template:900"
+                && t.node == "datacenter01"
+                && t.content_type == "vm-template")
+    );
+    assert!(
+        !catalog
+            .templates
+            .iter()
+            .any(|t| t.volid == "vm-template:901")
+    );
 
     j1.abort();
     j2.abort();
@@ -320,7 +569,10 @@ async fn proxmox_read_only_client_fails_over_and_parses_cluster_state() {
 #[tokio::test]
 async fn vmid_allocator_skips_legacy_cluster_ids_and_approval_reject_releases_quota_and_vmid() {
     use nightly_infrastructure::db::{
-        approvals::{approve_approval_and_create_task, reject_approval},
+        approvals::{
+            approve_approval_and_create_task, create_plan_task, reject_approval,
+            save_approval_plan_output,
+        },
         resources::{ProposeCreateResourceParams, get_resource, propose_create_resource},
     };
 
@@ -381,6 +633,7 @@ async fn vmid_allocator_skips_legacy_cluster_ids_and_approval_reject_releases_qu
             bridge: "vmbr0".to_string(),
             ipv4_cidr: None,
             ssh_public_key: None,
+            ssh_username: None,
             cpu_cores: 2,
             memory_mib: 1024,
             storage_gib: 10,
@@ -407,12 +660,13 @@ async fn vmid_allocator_skips_legacy_cluster_ids_and_approval_reject_releases_qu
             resource_type: ResourceType::Vm,
             hostname: "test-vm".to_string(),
             node: "datacenter01".to_string(),
-            template: "local:iso/debian-13.5.0-amd64-DVD-1.iso".to_string(),
+            template: "vm-template:900".to_string(),
             os_type: "debian".to_string(),
             storage_pool: "local-zfs".to_string(),
             bridge: "vmbr0".to_string(),
             ipv4_cidr: None,
-            ssh_public_key: None,
+            ssh_public_key: Some("ssh-ed25519 test-fixture".to_string()),
+            ssh_username: Some("debian-template".to_string()),
             cpu_cores: 2,
             memory_mib: 2048,
             storage_gib: 20,
@@ -423,6 +677,25 @@ async fn vmid_allocator_skips_legacy_cluster_ids_and_approval_reject_releases_qu
     .expect("propose vm");
 
     assert!((100..=199).contains(&vm_out.resource.vmid.expect("allocated VM VMID")));
+    assert_eq!(
+        vm_out.approval.normalized_params["template"],
+        "vm-template:900"
+    );
+    assert_eq!(
+        vm_out.approval.normalized_params["ssh_username"],
+        "debian-template"
+    );
+    let listed =
+        nightly_infrastructure::db::resources::list_resources(&pool, tenant_id, Some(project.id))
+            .await
+            .expect("list resources");
+    assert_eq!(
+        listed
+            .iter()
+            .find(|r| r.id == vm_out.resource.id)
+            .and_then(|r| r.ssh_username.as_deref()),
+        Some("debian-template")
+    );
 
     let approval_without_plan = approve_approval_and_create_task(
         &pool,
@@ -430,9 +703,74 @@ async fn vmid_allocator_skips_legacy_cluster_ids_and_approval_reject_releases_qu
         vm_out.approval.id,
         user_id,
         Some("must be blocked without a reviewed plan"),
+        None,
     )
     .await;
-    assert!(approval_without_plan.is_err());
+    assert!(matches!(
+        approval_without_plan,
+        Err(InfraError::Domain(nightly_domain::DomainError::Conflict(_)))
+    ));
+
+    let approval_id = vm_out.approval.id;
+    let old_plan = create_plan_task(&pool, tenant_id, approval_id, user_id)
+        .await
+        .expect("request first plan");
+    save_approval_plan_output(&pool, tenant_id, approval_id, old_plan.id, "first plan")
+        .await
+        .expect("publish first plan");
+    let new_plan = create_plan_task(&pool, tenant_id, approval_id, user_id)
+        .await
+        .expect("request new plan");
+
+    let late_plan =
+        save_approval_plan_output(&pool, tenant_id, approval_id, old_plan.id, "late plan").await;
+    assert!(matches!(
+        late_plan,
+        Err(InfraError::Domain(nightly_domain::DomainError::Conflict(_)))
+    ));
+    save_approval_plan_output(&pool, tenant_id, approval_id, new_plan.id, "new plan")
+        .await
+        .expect("publish new plan");
+
+    let stale_approval = approve_approval_and_create_task(
+        &pool,
+        tenant_id,
+        approval_id,
+        user_id,
+        None,
+        Some(old_plan.id),
+    )
+    .await;
+    assert!(matches!(
+        stale_approval,
+        Err(InfraError::Domain(nightly_domain::DomainError::Conflict(_)))
+    ));
+    let (approved, _) = approve_approval_and_create_task(
+        &pool,
+        tenant_id,
+        approval_id,
+        user_id,
+        None,
+        Some(new_plan.id),
+    )
+    .await
+    .expect("approve the current plan");
+    assert_eq!(approved.status, "approved");
+    assert_eq!(approved.plan_task_id, Some(new_plan.id));
+    assert_eq!(approved.plan_output.as_deref(), Some("new plan"));
+
+    let replaced_after_approval = save_approval_plan_output(
+        &pool,
+        tenant_id,
+        approval_id,
+        new_plan.id,
+        "unexpected plan",
+    )
+    .await;
+    assert!(matches!(
+        replaced_after_approval,
+        Err(InfraError::Domain(nightly_domain::DomainError::Conflict(_)))
+    ));
 
     // 3. Reject LXC approval -> releases quota reservation and its VMID.
     let rejected = reject_approval(&pool, tenant_id, lxc_out.approval.id, user_id, Some("no"))
@@ -481,6 +819,7 @@ async fn vmid_allocator_skips_legacy_cluster_ids_and_approval_reject_releases_qu
             bridge: "vmbr0".to_string(),
             ipv4_cidr: None,
             ssh_public_key: None,
+            ssh_username: None,
             cpu_cores: 2,
             memory_mib: 1024,
             storage_gib: 10,
@@ -522,7 +861,12 @@ async fn proxmox_provision_client_executes_power_action_and_polls_upid_against_m
     let upid = "UPID:datacenter01:000123:00456:qmstart:205:nightly-prov@pve:";
     let upid_clone = upid.to_string();
 
+    let managed_id = Uuid::new_v4();
     let mock_app = Router::new()
+        .route("/api2/json/cluster/nextid",get(|| async {Json(serde_json::json!({"data":"205"}))}))
+        .route("/api2/json/nodes/datacenter01/lxc/205/config",get(move || async move {
+            Json(serde_json::json!({"data":{"description":format!("Nightly managed (resource_id={managed_id})")}}))
+        }))
         .route(
             "/api2/json/version",
             get(|| async { Json(serde_json::json!({ "data": { "version": "9.2.3" } })) }),
@@ -560,6 +904,26 @@ async fn proxmox_provision_client_executes_power_action_and_polls_upid_against_m
     })
     .expect("build provision client");
 
+    client
+        .verify_guest_identity(managed_id, "datacenter01", "lxc", 205, true)
+        .await
+        .unwrap();
+    client
+        .verify_guest_identity(managed_id, "datacenter01", "lxc", 205, false)
+        .await
+        .unwrap();
+    assert!(
+        client
+            .verify_guest_identity(Uuid::new_v4(), "datacenter01", "lxc", 205, false)
+            .await
+            .is_err()
+    );
+    assert!(
+        client
+            .verify_guest_identity(managed_id, "other-node", "lxc", 205, false)
+            .await
+            .is_err()
+    );
     let (base, returned_upid) = client
         .guest_power_action("datacenter01", "lxc", 205, "start_resource")
         .await
@@ -576,5 +940,413 @@ async fn proxmox_provision_client_executes_power_action_and_polls_upid_against_m
         .await
         .expect("upid OK");
 
+    srv.abort();
+}
+
+#[tokio::test]
+async fn creation_and_resize_compete_for_the_same_tenant_capacity() {
+    use nightly_infrastructure::db::resources::{
+        ProposeActionParams, ProposeCreateResourceParams, get_resource, mark_resource_provisioned,
+        mark_resource_state, propose_create_resource, propose_resource_action,
+    };
+    let pool = setup_test_pool().await;
+    let tenant_id = create_test_tenant(&pool, "resize").await;
+    sqlx::query("INSERT INTO quota_policies (scope_type,scope_id,tenant_id,max_cpu_cores,max_memory_mib,max_storage_gib,max_vms,max_lxcs) VALUES ('tenant',$1,$1,3,8192,100,10,10)")
+        .bind(tenant_id).execute(&pool).await.unwrap();
+    let first = create_project(&pool, tenant_id, "first", "First", "", None)
+        .await
+        .unwrap();
+    let second = create_project(&pool, tenant_id, "second", "Second", "", None)
+        .await
+        .unwrap();
+    let mut create = ProposeCreateResourceParams {
+        tenant_id,
+        project_id: first.id,
+        requested_by_user_id: None,
+        requested_by_actor: "test".into(),
+        app_env: "development".into(),
+        resource_type: ResourceType::Lxc,
+        hostname: "existing".into(),
+        node: "local".into(),
+        template: "local:vztmpl/test.tar.xz".into(),
+        os_type: "alpine".into(),
+        storage_pool: "local".into(),
+        bridge: "vmbr1".into(),
+        ipv4_cidr: Some("192.0.2.16/24".into()),
+        ssh_public_key: Some("ssh-ed25519 test-fixture".into()),
+        ssh_username: None,
+        cpu_cores: 1,
+        memory_mib: 512,
+        storage_gib: 8,
+        existing_cluster_vmids: (200..450).collect(),
+    };
+    let existing = propose_create_resource(&pool, create.clone())
+        .await
+        .unwrap();
+    let resource_id = existing.resource.id;
+    mark_resource_provisioned(
+        &pool,
+        tenant_id,
+        resource_id,
+        existing.approval.reservation_id,
+        1,
+        512,
+        8,
+    )
+    .await
+    .unwrap();
+    mark_resource_state(&pool, tenant_id, resource_id, "stopped", "stopped", None)
+        .await
+        .unwrap();
+    let resize = ProposeActionParams {
+        tenant_id,
+        resource_id,
+        requested_by_user_id: None,
+        requested_by_actor: "test".into(),
+        action: "resize".into(),
+        new_cpu_cores: Some(3),
+        new_memory_mib: None,
+        new_storage_gib: None,
+    };
+    create.project_id = second.id;
+    create.hostname = "new".into();
+    create.cpu_cores = 2;
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM tenants WHERE id=$1 FOR UPDATE")
+        .bind(tenant_id)
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let mut resize_request = Box::pin(propose_resource_action(&pool, resize.clone()));
+    let mut create_request = Box::pin(propose_create_resource(&pool, create));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), &mut resize_request)
+            .await
+            .is_err()
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), &mut create_request)
+            .await
+            .is_err()
+    );
+    lock.commit().await.unwrap();
+    let (resize_result, create_result) = tokio::join!(resize_request, create_request);
+    let preview = match (resize_result, create_result) {
+        (Ok(approval), Err(InfraError::Policy(PolicyError::QuotaExceeded { .. }))) => approval,
+        (Err(InfraError::Policy(PolicyError::QuotaExceeded { .. })), Ok(_)) => {
+            let mut unchanged = resize.clone();
+            unchanged.new_cpu_cores = None;
+            propose_resource_action(&pool, unchanged).await.unwrap()
+        }
+        _ => panic!("exactly one operation must reserve the last two vCPUs"),
+    };
+    assert!(matches!(
+        propose_resource_action(&pool, resize).await,
+        Err(InfraError::Domain(nightly_domain::DomainError::Conflict(_)))
+    ));
+    let reserved: i64 = sqlx::query_scalar(
+        "SELECT SUM(delta_cpu_cores)::bigint FROM quota_reservations WHERE tenant_id=$1 AND status='active'",
+    )
+    .bind(tenant_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(reserved, 2);
+    assert_eq!(
+        preview.normalized_params["ssh_public_key"],
+        "ssh-ed25519 test-fixture"
+    );
+    assert_eq!(preview.normalized_params["ipv4_cidr"], "192.0.2.16/24");
+    assert_eq!(preview.normalized_params["bridge"], "vmbr1");
+    mark_resource_provisioned(
+        &pool,
+        tenant_id,
+        resource_id,
+        preview.reservation_id,
+        preview.normalized_params["cpu_cores"].as_i64().unwrap() as i32,
+        512,
+        8,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        get_resource(&pool, tenant_id, resource_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .observed_state,
+        "stopped"
+    );
+}
+
+#[tokio::test]
+async fn project_access_is_limited_to_owner_or_explicit_tenant_membership() {
+    use nightly_domain::{AuthContext, Role};
+    use nightly_infrastructure::db::{
+        projects::ProjectScope,
+        tasks::{create_task, list_tasks},
+    };
+    let pool = setup_test_pool().await;
+    let tenant = create_test_tenant(&pool, "member").await;
+    let other = create_test_tenant(&pool, "outside").await;
+    let subject = Uuid::new_v4().to_string();
+    let user:Uuid=sqlx::query_scalar("INSERT INTO users (issuer,subject,email,display_name) VALUES ('test',$1,$1,'Test') RETURNING id")
+        .bind(subject).fetch_one(&pool).await.unwrap();
+    sqlx::query("INSERT INTO tenant_memberships (tenant_id,user_id,role) VALUES ($1,$2,'user')")
+        .bind(tenant)
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let owned = create_project(&pool, tenant, "mine", "Mine", "", Some(user))
+        .await
+        .unwrap();
+    let shared = create_project(&pool, tenant, "shared", "Shared", "", None)
+        .await
+        .unwrap();
+    let private = create_project(&pool, tenant, "private", "Private", "", None)
+        .await
+        .unwrap();
+    let foreign = create_project(&pool, other, "foreign", "Foreign", "", None)
+        .await
+        .unwrap();
+    let grant = "INSERT INTO project_memberships(tenant_id,user_id,project_id) VALUES ($1,$2,$3)";
+    sqlx::query(grant)
+        .bind(tenant)
+        .bind(user)
+        .bind(shared.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        sqlx::query(grant)
+            .bind(tenant)
+            .bind(user)
+            .bind(foreign.id)
+            .execute(&pool)
+            .await
+            .is_err()
+    );
+    let auth = AuthContext {
+        user_id: user,
+        tenant_id: tenant,
+        role: Role::User,
+        email: String::new(),
+        display_name: String::new(),
+        tenant_slug: String::new(),
+        tenant_name: String::new(),
+        session_id: Uuid::new_v4(),
+        csrf_token: String::new(),
+    };
+    use nightly_infrastructure::db::projects::set_project_membership;
+    assert!(
+        set_project_membership(&pool, &auth, private.id, user, true)
+            .await
+            .is_err()
+    );
+    let mut admin = auth.clone();
+    admin.role = Role::Admin;
+    set_project_membership(&pool, &admin, shared.id, user, false)
+        .await
+        .unwrap();
+    set_project_membership(&pool, &admin, shared.id, user, true)
+        .await
+        .unwrap();
+    assert!(
+        set_project_membership(&pool, &admin, foreign.id, user, true)
+            .await
+            .is_err()
+    );
+    let scope = ProjectScope::load(&pool, &auth).await.unwrap();
+    assert!(scope.allows(Some(owned.id)) && scope.allows(Some(shared.id)));
+    assert!(
+        !scope.allows(Some(private.id)) && !scope.allows(Some(foreign.id)) && !scope.allows(None)
+    );
+    for pid in [shared.id, private.id] {
+        create_task(
+            &pool,
+            tenant,
+            Some(pid),
+            Some(user),
+            "test",
+            &Uuid::new_v4().to_string(),
+            &serde_json::json!({}),
+        )
+        .await
+        .unwrap();
+    }
+    let visible = list_tasks(&pool, tenant, scope.project_ids(), 1)
+        .await
+        .unwrap();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].project_id, Some(shared.id));
+    sqlx::query(
+        "DELETE FROM project_memberships WHERE tenant_id=$1 AND user_id=$2 AND project_id=$3",
+    )
+    .bind(tenant)
+    .bind(user)
+    .bind(shared.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(
+        !ProjectScope::load(&pool, &auth)
+            .await
+            .unwrap()
+            .allows(Some(shared.id))
+    );
+}
+
+#[tokio::test]
+async fn cluster_reconciliation_marks_externally_deleted_guest_and_populates_lxc_ipv4() {
+    use nightly_infrastructure::db::resources::{get_resource, reconcile_resources_with_cluster};
+
+    let mock_app = Router::new()
+        .route(
+            "/api2/json/version",
+            get(|| async { Json(serde_json::json!({ "data": { "version": "9.2.3" } })) }),
+        )
+        .route(
+            "/api2/json/cluster/status",
+            get(|| async {
+                Json(serde_json::json!({
+                    "data": [
+                        { "type": "cluster", "name": "nite-cluster", "quorate": 1 },
+                        { "type": "node", "name": "datacenter01", "online": 1, "ip": "10.77.0.1" }
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/api2/json/cluster/resources",
+            get(|| async {
+                Json(serde_json::json!({
+                    "data": [
+                        { "type": "node", "node": "datacenter01", "status": "online", "cpu": 0.1, "maxcpu": 8, "mem": 1024, "maxmem": 8192, "uptime": 1000 },
+                        { "type": "lxc", "vmid": 9205, "name": "live-lxc", "node": "datacenter01", "status": "running", "cpu": 0.02, "maxcpu": 1, "mem": 100, "maxmem": 512, "maxdisk": 8589934592_i64 }
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/api2/json/nodes/datacenter01/lxc/9205/interfaces",
+            get(|| async {
+                Json(serde_json::json!({
+                    "data": [
+                        {
+                            "name": "lo",
+                            "inet": "127.0.0.1/8",
+                            "ip-addresses": [{ "ip-address": "127.0.0.1", "ip-address-type": "inet" }]
+                        },
+                        {
+                            "name": "eth0",
+                            "inet": "10.77.1.206/16",
+                            "ip-addresses": [{ "ip-address": "10.77.1.206", "ip-address-type": "inet" }]
+                        }
+                    ]
+                }))
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_app).await;
+    });
+
+    let client = ProxmoxReadOnlyClient::new(ProxmoxConfig {
+        urls: vec![Url::parse(&format!("http://{addr}")).unwrap()],
+        api_token_id: Some("nightly-ro@pve!inv".to_string()),
+        api_token_secret: Some(SecretString::from("fake-secret".to_string())),
+        ca_cert_path: None,
+        insecure_skip_tls_verify: false,
+        timeout: Duration::from_secs(3),
+        app_env: "development".to_string(),
+    })
+    .unwrap();
+
+    let pool = setup_test_pool().await;
+    let tenant = create_test_tenant(&pool, "sync").await;
+    let project = create_project(&pool, tenant, "sync-proj", "Sync", "", None)
+        .await
+        .unwrap();
+
+    // Remove any leftover synthetic VMIDs from prior runs before inserting unique high IDs.
+    let vm_res_id = Uuid::new_v4();
+    let lxc_res_id = Uuid::new_v4();
+    sqlx::query("DELETE FROM vmid_allocations WHERE vmid IN (9106, 9205)")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    sqlx::query(
+        "INSERT INTO resources (id, tenant_id, project_id, name, resource_type, vmid, node, template, desired_state, observed_state, ipv4_address)
+         VALUES ($1, $2, $3, 'vm-teste', 'vm', 9106, 'datacenter01', 'local:iso/debian.iso', 'failed', 'failed', 'dhcp')",
+    )
+    .bind(vm_res_id)
+    .bind(tenant)
+    .bind(project.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO vmid_allocations (vmid, resource_type, tenant_id, resource_id, status)
+         VALUES (9106, 'vm', $1, $2, 'reserved')",
+    )
+    .bind(tenant)
+    .bind(vm_res_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT INTO resources (id, tenant_id, project_id, name, resource_type, vmid, node, template, desired_state, observed_state, ipv4_address)
+         VALUES ($1, $2, $3, 'live-lxc', 'lxc', 9205, 'datacenter01', 'local:vztmpl/debian.tar.zst', 'running', 'running', 'dhcp')",
+    )
+    .bind(lxc_res_id)
+    .bind(tenant)
+    .bind(project.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO vmid_allocations (vmid, resource_type, tenant_id, resource_id, status)
+         VALUES (9205, 'lxc', $1, $2, 'allocated')",
+    )
+    .bind(tenant)
+    .bind(lxc_res_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let overview = client.refresh().await;
+    let updated = reconcile_resources_with_cluster(&pool, &client, &overview, tenant)
+        .await
+        .unwrap();
+    assert!(updated >= 2);
+
+    let vm_after = get_resource(&pool, tenant, vm_res_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(vm_after.observed_state, "deleted");
+    let vm_alloc_status: String =
+        sqlx::query_scalar("SELECT status FROM vmid_allocations WHERE vmid = 9106")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(vm_alloc_status, "released");
+
+    let lxc_after = get_resource(&pool, tenant, lxc_res_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(lxc_after.observed_state, "running");
+    assert_eq!(lxc_after.ipv4_address.as_deref(), Some("10.77.1.206"));
+
+    sqlx::query("DELETE FROM vmid_allocations WHERE vmid IN (9106, 9205)")
+        .execute(&pool)
+        .await
+        .unwrap();
     srv.abort();
 }

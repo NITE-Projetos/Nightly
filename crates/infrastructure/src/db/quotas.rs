@@ -9,6 +9,18 @@ use uuid::Uuid;
 use crate::db::tasks::{insert_task_in_tx, map_task_row};
 use crate::error::InfraError;
 
+pub(super) async fn lock_quota_tenant(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant_id: Uuid,
+) -> Result<(), InfraError> {
+    sqlx::query("SELECT id FROM tenants WHERE id = $1 FOR UPDATE")
+        .bind(tenant_id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or_else(|| DomainError::NotFound("tenant not found".into()))?;
+    Ok(())
+}
+
 fn map_policy(row: &sqlx::postgres::PgRow) -> QuotaPolicyRecord {
     QuotaPolicyRecord {
         id: row.get("id"),
@@ -40,6 +52,45 @@ pub async fn get_tenant_quota_summary(
     let summary = get_tenant_quota_summary_in_tx(&mut tx, tenant_id, None, None).await?;
     tx.commit().await?;
     Ok(summary)
+}
+
+pub async fn get_user_quota_summary(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    user_id: Uuid,
+) -> Result<QuotaSummary, InfraError> {
+    let mut tx = pool.begin().await?;
+    let summary = get_tenant_quota_summary_in_tx(&mut tx, tenant_id, Some(user_id), None).await?;
+    tx.commit().await?;
+    Ok(summary)
+}
+
+pub(crate) async fn evaluate_quota_scopes_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant_id: Uuid,
+    user_id: Option<Uuid>,
+    project_id: Uuid,
+    delta: &QuotaDelta,
+) -> Result<(), InfraError> {
+    let tenant = get_tenant_quota_summary_in_tx(tx, tenant_id, None, None).await?;
+    nightly_policy::evaluate_reservation(
+        &tenant.limits,
+        &tenant.allocated,
+        &tenant.reserved,
+        delta,
+    )?;
+    if let Some(user_id) = user_id {
+        let user = get_tenant_quota_summary_in_tx(tx, tenant_id, Some(user_id), None).await?;
+        nightly_policy::evaluate_reservation(&user.limits, &user.allocated, &user.reserved, delta)?;
+    }
+    let project = get_tenant_quota_summary_in_tx(tx, tenant_id, None, Some(project_id)).await?;
+    nightly_policy::evaluate_reservation(
+        &project.limits,
+        &project.allocated,
+        &project.reserved,
+        delta,
+    )?;
+    Ok(())
 }
 
 pub(crate) async fn get_tenant_quota_summary_in_tx(
@@ -88,9 +139,13 @@ pub(crate) async fn get_tenant_quota_summary_in_tx(
         FROM resource_allocations a
         INNER JOIN resources r ON r.id = a.resource_id AND r.tenant_id = a.tenant_id
         WHERE a.tenant_id = $1
+          AND ($2::uuid IS NULL OR r.created_by = $2)
+          AND ($3::uuid IS NULL OR r.project_id = $3)
         "#,
     )
     .bind(tenant_id)
+    .bind(user_id)
+    .bind(project_id)
     .fetch_one(&mut **tx)
     .await?;
 
@@ -112,9 +167,13 @@ pub(crate) async fn get_tenant_quota_summary_in_tx(
             COALESCE(SUM(delta_lxcs), 0)::INT AS lxcs
         FROM quota_reservations
         WHERE tenant_id = $1 AND status = 'active' AND expires_at > NOW()
+          AND ($2::uuid IS NULL OR user_id = $2)
+          AND ($3::uuid IS NULL OR project_id = $3)
         "#,
     )
     .bind(tenant_id)
+    .bind(user_id)
+    .bind(project_id)
     .fetch_one(&mut **tx)
     .await?;
 
@@ -126,7 +185,7 @@ pub(crate) async fn get_tenant_quota_summary_in_tx(
         lxcs: reserved_row.get("lxcs"),
     };
 
-    let reference = tenant.or(platform);
+    let reference = project.or(user).or(tenant).or(platform);
     Ok(QuotaSummary {
         tenant_id,
         limits,
@@ -193,6 +252,75 @@ pub async fn upsert_tenant_quota_policy(
     get_tenant_quota_summary(pool, tenant_id).await
 }
 
+pub async fn upsert_user_quota_policy(
+    pool: &PgPool,
+    tenant_id: Uuid,
+    user_id: Uuid,
+    limits: &QuotaLimits,
+    note: &str,
+    updated_by: Uuid,
+) -> Result<QuotaSummary, InfraError> {
+    let mut tx = pool.begin().await?;
+    lock_quota_tenant(&mut tx, tenant_id).await?;
+    let res = sqlx::query(
+        r#"
+        INSERT INTO quota_policies (
+            scope_type, scope_id, tenant_id,
+            max_cpu_cores, max_memory_mib, max_storage_gib,
+            max_vms, max_lxcs, max_applications,
+            warn_threshold_pct, critical_threshold_pct,
+            explicit_override, is_placeholder, note, updated_by, updated_at
+        )
+        SELECT 'user', $2, $1, $3, $4, $5, $6, $7, $8,
+               $9, $10, FALSE, FALSE, $11, $12, NOW()
+        FROM tenant_memberships WHERE tenant_id=$1 AND user_id=$2
+        ON CONFLICT (scope_type, scope_id) DO UPDATE SET
+            max_cpu_cores=EXCLUDED.max_cpu_cores,
+            max_memory_mib=EXCLUDED.max_memory_mib,
+            max_storage_gib=EXCLUDED.max_storage_gib,
+            max_vms=EXCLUDED.max_vms,
+            max_lxcs=EXCLUDED.max_lxcs,
+            max_applications=EXCLUDED.max_applications,
+            warn_threshold_pct=EXCLUDED.warn_threshold_pct,
+            critical_threshold_pct=EXCLUDED.critical_threshold_pct,
+            is_placeholder=FALSE,
+            note=EXCLUDED.note,
+            updated_by=EXCLUDED.updated_by,
+            updated_at=NOW()
+        WHERE quota_policies.tenant_id=EXCLUDED.tenant_id
+        "#,
+    )
+    .bind(tenant_id)
+    .bind(user_id)
+    .bind(limits.max_cpu_cores)
+    .bind(limits.max_memory_mib)
+    .bind(limits.max_storage_gib)
+    .bind(limits.max_vms)
+    .bind(limits.max_lxcs)
+    .bind(limits.max_applications)
+    .bind(limits.warn_threshold_pct)
+    .bind(limits.critical_threshold_pct)
+    .bind(note)
+    .bind(updated_by)
+    .execute(&mut *tx)
+    .await?;
+    if res.rows_affected() == 0 {
+        return Err(DomainError::NotFound("usuário não encontrado no tenant".into()).into());
+    }
+    sqlx::query(
+        "INSERT INTO audit_events (tenant_id,actor_kind,actor_id,action,policy_decision,correlation_id,payload,outcome)
+         VALUES ($1,'user',$2,'user_quota_updated','allowed',$3,$4,'succeeded')",
+    )
+    .bind(tenant_id)
+    .bind(updated_by.to_string())
+    .bind(user_id.to_string())
+    .bind(serde_json::json!({"user_id": user_id, "limits": limits}))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    get_user_quota_summary(pool, tenant_id, user_id).await
+}
+
 #[derive(Debug, Clone)]
 pub struct ReserveQuotaParams {
     pub tenant_id: Uuid,
@@ -229,13 +357,7 @@ pub async fn reserve_quota_and_create_task(
     let mut tx = pool.begin().await?;
 
     // 1. Lock tenant row first (deterministic lock ordering prevents deadlocks)
-    let tenant_exists = sqlx::query("SELECT id FROM tenants WHERE id = $1 FOR UPDATE")
-        .bind(params.tenant_id)
-        .fetch_optional(&mut *tx)
-        .await?;
-    if tenant_exists.is_none() {
-        return Err(DomainError::NotFound("tenant not found".to_string()).into());
-    }
+    lock_quota_tenant(&mut tx, params.tenant_id).await?;
 
     // 2. Lock project row and verify it belongs to this tenant
     let project_exists =
@@ -249,14 +371,6 @@ pub async fn reserve_quota_and_create_task(
     }
 
     // 3. Recompute effective limits & current consumption inside lock
-    let summary = get_tenant_quota_summary_in_tx(
-        &mut tx,
-        params.tenant_id,
-        params.user_id,
-        Some(params.project_id),
-    )
-    .await?;
-
     let delta = QuotaDelta {
         cpu_cores: params.cpu_cores,
         memory_mib: params.memory_mib,
@@ -265,12 +379,14 @@ pub async fn reserve_quota_and_create_task(
         lxcs: i32::from(params.resource_type == ResourceType::Lxc),
     };
 
-    nightly_policy::evaluate_reservation(
-        &summary.limits,
-        &summary.allocated,
-        &summary.reserved,
+    evaluate_quota_scopes_in_tx(
+        &mut tx,
+        params.tenant_id,
+        params.user_id,
+        params.project_id,
         &delta,
-    )?;
+    )
+    .await?;
 
     // 4. Insert reservation and queued task atomically
     let expires_at = Utc::now() + Duration::minutes(params.ttl_minutes.max(1));

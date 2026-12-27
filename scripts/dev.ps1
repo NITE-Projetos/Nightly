@@ -30,6 +30,12 @@ if ($LASTEXITCODE -ne 0) {
     throw "cargo build --bins failed with exit code $LASTEXITCODE"
 }
 
+Write-Host "[dev] Checking database migrations before starting services..."
+& (Join-Path $RepoRoot "target\debug\nightly-api.exe") --migrate-only
+if ($LASTEXITCODE -ne 0) {
+    throw "[dev] Database migration failed with exit code $LASTEXITCODE. API, worker, and web were not started."
+}
+
 Write-Host "[dev] Starting Nightly API (127.0.0.1:3001), Worker, and Web (127.0.0.1:3000)..."
 $api = Start-Process -FilePath (Join-Path $RepoRoot "target\debug\nightly-api.exe") -PassThru -NoNewWindow
 $worker = Start-Process -FilePath (Join-Path $RepoRoot "target\debug\nightly-worker.exe") -PassThru -NoNewWindow
@@ -37,7 +43,7 @@ $worker = Start-Process -FilePath (Join-Path $RepoRoot "target\debug\nightly-wor
 $web = $null
 $webListening = Test-NetConnection -ComputerName 127.0.0.1 -Port 3000 -InformationLevel Quiet -WarningAction SilentlyContinue
 if ($webListening) {
-    Write-Host "[dev] Frontend already listening on http://127.0.0.1:3000 (skipping duplicate spawn)."
+    Write-Host "[dev] Frontend already listening on http://localhost:3000 (skipping duplicate spawn)."
 } else {
     if (-not (Get-Command "pnpm" -ErrorAction SilentlyContinue)) {
         throw "pnpm was not found on PATH. Install/enable pnpm, then run scripts/dev.ps1 again."
@@ -51,10 +57,20 @@ if ($webListening) {
     ) -PassThru -NoNewWindow
 }
 
+Write-Host "[dev] Open http://localhost:3000/login for Microsoft sign-in."
 Write-Host "[dev] Press Ctrl+C to stop services started by this script."
 try {
-    $procs = @($api, $worker) + $(if ($web) { @($web) } else { @() })
-    Wait-Process -Id ($procs | ForEach-Object { $_.Id })
+    while ($true) {
+        foreach ($entry in @(@{ Name = 'API'; Process = $api }, @{ Name = 'Worker'; Process = $worker }, @{ Name = 'Web'; Process = $web })) {
+            $process = $entry.Process
+            if (-not $process) { continue }
+            $process.Refresh()
+            if ($process.HasExited) {
+                throw "[dev] $($entry.Name) exited with code $($process.ExitCode). Check the output above."
+            }
+        }
+        Start-Sleep -Seconds 1
+    }
 } finally {
     foreach ($p in @($api, $worker, $web)) {
         if ($p -and -not $p.HasExited) {

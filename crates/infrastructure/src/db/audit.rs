@@ -58,6 +58,7 @@ pub async fn record_audit_event(
 pub async fn list_audit_events(
     pool: &PgPool,
     tenant_id: Uuid,
+    project_ids: Option<Vec<Uuid>>,
     limit: i64,
 ) -> Result<Vec<AuditEventRecord>, InfraError> {
     let rows = sqlx::query(
@@ -67,13 +68,14 @@ pub async fn list_audit_events(
             actor_kind, actor_id, action, policy_decision, correlation_id,
             payload, outcome, created_at
         FROM audit_events
-        WHERE tenant_id = $1
+        WHERE tenant_id = $1 AND ($3::uuid[] IS NULL OR project_id=ANY($3))
         ORDER BY created_at DESC
         LIMIT $2
         "#,
     )
     .bind(tenant_id)
     .bind(limit.clamp(1, 200))
+    .bind(project_ids)
     .fetch_all(pool)
     .await?;
 

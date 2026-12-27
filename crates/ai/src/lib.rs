@@ -1,3 +1,4 @@
+use nightly_infrastructure::db::projects::ProjectScope;
 pub mod providers;
 pub mod tools;
 
@@ -194,6 +195,9 @@ impl AiOrchestrator {
         nightly_policy::authorize(auth.role, Permission::AiChat)
             .map_err(|e| AiError::Forbidden(e.to_string()))?;
 
+        if let Some(id) = project_id {
+            ProjectScope::load(pool, auth).await?.require(Some(id))?;
+        }
         let candidates = self.select_provider_order(preferred_provider);
         let provider_label = candidates
             .first()
@@ -438,6 +442,7 @@ pub async fn execute_policy_gated_tool(
         });
     }
 
+    let scope = ProjectScope::load(pool, auth).await?;
     let (policy_decision, result_summary, approval_id_out) = match tc.name.as_str() {
         "get_cluster_status" => {
             let ov = proxmox.get_overview().await;
@@ -456,7 +461,10 @@ pub async fn execute_policy_gated_tool(
             )
         }
         "list_cluster_guests" => {
-            let ov = proxmox.get_overview().await;
+            let mut ov = proxmox.get_overview().await;
+            if auth.role != nightly_domain::Role::Admin {
+                scope.filter_guests(pool, &mut ov.guests).await?;
+            }
             (
                 "allowed",
                 serde_json::json!({ "count": ov.guests.len(), "guests": ov.guests }),
@@ -476,7 +484,8 @@ pub async fn execute_policy_gated_tool(
             )
         }
         "list_projects" => {
-            let projects = list_projects(pool, auth.tenant_id).await?;
+            let mut projects = list_projects(pool, auth.tenant_id).await?;
+            projects.retain(|r| scope.allows(Some(r.id)));
             (
                 "allowed",
                 serde_json::json!({ "count": projects.len(), "projects": projects }),
@@ -486,7 +495,8 @@ pub async fn execute_policy_gated_tool(
         "list_project_resources" => {
             let args: ListProjectResourcesArgs = serde_json::from_value(tc.arguments.clone())
                 .map_err(|e| AiError::SchemaValidation(e.to_string()))?;
-            let list = list_resources(pool, auth.tenant_id, args.project_id).await?;
+            let mut list = list_resources(pool, auth.tenant_id, args.project_id).await?;
+            list.retain(|r| scope.allows(Some(r.project_id)));
             (
                 "allowed",
                 serde_json::json!({ "count": list.len(), "resources": list }),
@@ -496,7 +506,14 @@ pub async fn execute_policy_gated_tool(
         "list_approvals" => {
             let args: ListApprovalsArgs = serde_json::from_value(tc.arguments.clone())
                 .map_err(|e| AiError::SchemaValidation(e.to_string()))?;
-            let list = list_approvals(pool, auth.tenant_id, args.status.as_deref()).await?;
+            let list = list_approvals(
+                pool,
+                auth.tenant_id,
+                scope.project_ids(),
+                args.status.as_deref(),
+            )
+            .await?;
+
             (
                 "allowed",
                 serde_json::json!({ "count": list.len(), "approvals": list }),
@@ -514,7 +531,9 @@ pub async fn execute_policy_gated_tool(
         "get_task_status" => {
             let args: TaskStatusArgs = serde_json::from_value(tc.arguments.clone())
                 .map_err(|e| AiError::SchemaValidation(e.to_string()))?;
-            let task = get_task(pool, auth.tenant_id, args.task_id).await?;
+            let task = get_task(pool, auth.tenant_id, args.task_id)
+                .await?
+                .filter(|r| scope.allows(r.project_id));
             ("allowed", serde_json::json!({ "task": task }), None)
         }
         "list_recent_audit_events" => {
@@ -523,9 +542,11 @@ pub async fn execute_policy_gated_tool(
             let events = nightly_infrastructure::db::audit::list_audit_events(
                 pool,
                 auth.tenant_id,
+                scope.project_ids(),
                 args.limit.clamp(1, 50),
             )
             .await?;
+
             (
                 "allowed",
                 serde_json::json!({ "count": events.len(), "events": events }),
@@ -535,6 +556,7 @@ pub async fn execute_policy_gated_tool(
         "create_lxc" | "create_vm" => {
             let args: CreateResourceArgs = serde_json::from_value(tc.arguments.clone())
                 .map_err(|e| AiError::SchemaValidation(e.to_string()))?;
+            scope.require(Some(args.project_id))?;
             let rtype = if tc.name == "create_vm" {
                 ResourceType::Vm
             } else {
@@ -542,6 +564,17 @@ pub async fn execute_policy_gated_tool(
             };
             let ov = proxmox.get_overview().await;
             let existing_vmids: Vec<i64> = ov.guests.iter().map(|g| g.vmid).collect();
+            let template_validation = if rtype == ResourceType::Vm {
+                let catalog = proxmox.get_catalog().await;
+                nightly_domain::validate_vm_template_selection(
+                    &catalog,
+                    &args.node,
+                    &args.template,
+                    args.storage_gib,
+                )
+            } else {
+                Ok(())
+            };
             let inferred_os = args.os_type.unwrap_or_else(|| {
                 let lower = args.template.to_ascii_lowercase();
                 if lower.contains("alpine") {
@@ -553,31 +586,39 @@ pub async fn execute_policy_gated_tool(
                 }
             });
 
-            match propose_create_resource(
-                pool,
-                ProposeCreateResourceParams {
-                    tenant_id: auth.tenant_id,
-                    project_id: args.project_id,
-                    requested_by_user_id: Some(auth.user_id),
-                    requested_by_actor: format!("ai_agent:{}", auth.email),
-                    app_env: app_env.to_string(),
-                    resource_type: rtype,
-                    hostname: args.hostname,
-                    node: args.node,
-                    template: args.template,
-                    os_type: inferred_os,
-                    storage_pool: args.storage_pool.unwrap_or_else(|| "local-zfs".to_string()),
-                    bridge: args.bridge.unwrap_or_else(|| "vmbr0".to_string()),
-                    ipv4_cidr: args.ipv4_cidr,
-                    ssh_public_key: args.ssh_public_key,
-                    cpu_cores: args.cpu_cores,
-                    memory_mib: args.memory_mib,
-                    storage_gib: args.storage_gib,
-                    existing_cluster_vmids: existing_vmids,
-                },
-            )
-            .await
-            {
+            let proposed = match template_validation {
+                Ok(()) => {
+                    propose_create_resource(
+                        pool,
+                        ProposeCreateResourceParams {
+                            tenant_id: auth.tenant_id,
+                            project_id: args.project_id,
+                            requested_by_user_id: Some(auth.user_id),
+                            requested_by_actor: format!("ai_agent:{}", auth.email),
+                            app_env: app_env.to_string(),
+                            resource_type: rtype,
+                            hostname: args.hostname,
+                            node: args.node,
+                            template: args.template,
+                            os_type: inferred_os,
+                            storage_pool: args
+                                .storage_pool
+                                .unwrap_or_else(|| "local-zfs".to_string()),
+                            bridge: args.bridge.unwrap_or_else(|| "vmbr0".to_string()),
+                            ipv4_cidr: args.ipv4_cidr,
+                            ssh_public_key: args.ssh_public_key,
+                            ssh_username: args.ssh_username,
+                            cpu_cores: args.cpu_cores,
+                            memory_mib: args.memory_mib,
+                            storage_gib: args.storage_gib,
+                            existing_cluster_vmids: existing_vmids,
+                        },
+                    )
+                    .await
+                }
+                Err(err) => Err(nightly_infrastructure::InfraError::Domain(err)),
+            };
+            match proposed {
                 Ok(out) => (
                     "pending_human_approval",
                     serde_json::json!({
@@ -600,6 +641,7 @@ pub async fn execute_policy_gated_tool(
         "start_resource" | "shutdown_resource" | "restart_resource" | "delete_resource" => {
             let args: ResourceIdArgs = serde_json::from_value(tc.arguments.clone())
                 .map_err(|e| AiError::SchemaValidation(e.to_string()))?;
+            scope.require_resource(pool, args.resource_id).await?;
             match propose_resource_action(
                 pool,
                 ProposeActionParams {
@@ -635,6 +677,7 @@ pub async fn execute_policy_gated_tool(
         "resize_resource" => {
             let args: ResizeResourceArgs = serde_json::from_value(tc.arguments.clone())
                 .map_err(|e| AiError::SchemaValidation(e.to_string()))?;
+            scope.require_resource(pool, args.resource_id).await?;
             match propose_resource_action(
                 pool,
                 ProposeActionParams {
