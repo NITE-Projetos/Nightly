@@ -66,6 +66,24 @@ pub async fn take_flow(
         entra_verifier: r.get("entra_verifier"),
     }))
 }
+// Diagnostic only after a failed atomic take. Never return or log the token,
+// cookie, or hashes; a missing row may already have been consumed or purged.
+pub async fn flow_rejection_reason(
+    pool: &PgPool,
+    kind: &str,
+    token: &str,
+    browser: &str,
+) -> &'static str {
+    let result = sqlx::query_scalar::<_, String>("SELECT CASE WHEN expires_at<=NOW() THEN 'flow_expired' WHEN browser_hash IS DISTINCT FROM $3 THEN 'flow_cookie_mismatch' ELSE 'flow_unavailable' END FROM mcp_oauth_flows WHERE token_hash=$1 AND kind=$2")
+        .bind(hash_session_token(token)).bind(kind).bind(hash_session_token(browser)).fetch_optional(pool).await;
+    match result {
+        Ok(Some(reason)) if reason == "flow_expired" => "flow_expired",
+        Ok(Some(reason)) if reason == "flow_cookie_mismatch" => "flow_cookie_mismatch",
+        Ok(Some(_)) => "flow_unavailable",
+        Ok(None) => "flow_missing_or_consumed",
+        Err(_) => "flow_diagnostic_unavailable",
+    }
+}
 #[derive(Serialize)]
 pub struct IssuedTokens {
     pub access_token: String,

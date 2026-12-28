@@ -1467,6 +1467,10 @@ async fn mcp_oauth_codes_and_grants_are_bound_rotated_and_revocable() {
             .unwrap()
             .is_none()
     );
+    assert_eq!(
+        oauth::flow_rejection_reason(&pool, "consent", &consent, "wrong").await,
+        "flow_cookie_mismatch"
+    );
     assert!(
         oauth::take_flow(&pool, "consent", &consent, &browser)
             .await
@@ -1478,6 +1482,10 @@ async fn mcp_oauth_codes_and_grants_are_bound_rotated_and_revocable() {
             .await
             .unwrap()
             .is_none()
+    );
+    assert_eq!(
+        oauth::flow_rejection_reason(&pool, "consent", &consent, &browser).await,
+        "flow_missing_or_consumed"
     );
     flow.browser_hash = None;
     let code = Uuid::new_v4().to_string();

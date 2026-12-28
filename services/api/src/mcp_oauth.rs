@@ -29,7 +29,6 @@ use uuid::Uuid;
 
 const SCOPE: &str = "mcp:read";
 const OFFLINE_SCOPE: &str = "mcp:read offline_access";
-const FLOW_COOKIE: &str = "nightly_mcp_flow";
 const OAUTH_PATH: &str = "/api/v1/mcp/oauth/";
 const RESOURCE_METADATA: &str = "/.well-known/oauth-protected-resource/mcp";
 
@@ -168,17 +167,27 @@ fn redirect(c: &McpOAuthConfig, r: &AuthorizationRequest, key: &str, value: &str
         .append_pair("iss", &c.issuer);
     secure(Redirect::to(url.as_str()).into_response())
 }
-fn bound_cookie(jar: &CookieJar) -> Option<String> {
-    jar.get(FLOW_COOKIE)
-        .map(|c| c.value().to_owned())
-        .filter(|s| s.len() == 43)
+// Each authorization attempt gets its own cookie. A second ChatGPT OAuth
+// window must not overwrite the browser binding of an earlier consent page.
+fn flow_cookie_name(kind: &str, token: &str) -> String {
+    format!("nightly_mcp_{kind}_{}", hash_session_token(token))
 }
-fn flow_cookie(value: String) -> Cookie<'static> {
-    Cookie::build((FLOW_COOKIE, value))
+fn bound_cookie(jar: &CookieJar, kind: &str, token: &str) -> Option<String> {
+    jar.get(&flow_cookie_name(kind, token))
+        .map(|c| c.value().to_owned())
+        .filter(|s| valid_challenge(s))
+}
+fn flow_cookie(kind: &str, token: &str, value: String, ttl: u64) -> Cookie<'static> {
+    Cookie::build((flow_cookie_name(kind, token), value))
         .path(OAUTH_PATH)
         .http_only(true)
         .secure(true)
         .same_site(SameSite::Lax)
+        .max_age(
+            std::time::Duration::from_secs(ttl)
+                .try_into()
+                .expect("short OAuth cookie lifetime"),
+        )
         .build()
 }
 pub async fn authorize(
@@ -237,7 +246,13 @@ pub async fn authorize(
     {
         return internal();
     }
-    secure((jar.add(flow_cookie(browser)), Redirect::to(&url)).into_response())
+    secure(
+        (
+            jar.add(flow_cookie("login", &entra_state, browser, 600)),
+            Redirect::to(&url),
+        )
+            .into_response(),
+    )
 }
 #[derive(Deserialize)]
 pub struct Callback {
@@ -261,12 +276,23 @@ pub async fn entra_callback(
         Ok(c) => c,
         Err(r) => return r,
     };
-    let (Some(browser), Some(s)) = (bound_cookie(&jar), q.state) else {
+    let Some(s) = q.state.filter(|s| valid_challenge(s)) else {
+        return bad("invalid_request");
+    };
+    let Some(browser) = bound_cookie(&jar, "login", &s) else {
+        tracing::warn!(
+            reason = "login_cookie_missing_or_invalid",
+            "MCP OAuth callback rejected"
+        );
         return bad("invalid_request");
     };
     let mut flow = match mcp_oauth::take_flow(&state.pool, "login", &s, &browser).await {
         Ok(Some(f)) => f,
-        Ok(None) => return bad("invalid_request"),
+        Ok(None) => {
+            let reason = mcp_oauth::flow_rejection_reason(&state.pool, "login", &s, &browser).await;
+            tracing::warn!(reason, "MCP OAuth callback rejected");
+            return bad("invalid_request");
+        }
         Err(_) => return internal(),
     };
     if !valid_target(c, &flow.request) {
@@ -321,6 +347,10 @@ pub async fn entra_callback(
     flow.user_id = Some(user);
     flow.tenant_id = Some(state.default_tenant_id);
     let consent = generate_opaque_token();
+    // Rotate binding after institutional login. The consent is independent of
+    // later login attempts and still requires its own HttpOnly browser cookie.
+    let consent_browser = generate_opaque_token();
+    flow.browser_hash = Some(hash_session_token(&consent_browser));
     if mcp_oauth::store_flow(&state.pool, "consent", &consent, &flow, 300)
         .await
         .is_err()
@@ -341,7 +371,11 @@ pub async fn entra_callback(
         lifetime,
         consent
     );
-    consent_page(html)
+    (
+        jar.add(flow_cookie("consent", &consent, consent_browser, 300)),
+        consent_page(html),
+    )
+        .into_response()
 }
 #[derive(Deserialize)]
 pub struct Consent {
@@ -372,19 +406,18 @@ pub async fn consent(
     if !consent_origin_allowed(&headers, &c.issuer) {
         return rejected_consent("origin_mismatch", StatusCode::FORBIDDEN);
     }
-    let Some(browser) = bound_cookie(&jar) else {
-        return rejected_consent("browser_cookie_missing_or_invalid", StatusCode::BAD_REQUEST);
-    };
-    if q.token.len() != 43 || !matches!(q.decision.as_str(), "allow" | "deny") {
+    if !valid_challenge(&q.token) || !matches!(q.decision.as_str(), "allow" | "deny") {
         return rejected_consent("invalid_form", StatusCode::BAD_REQUEST);
     }
+    let Some(browser) = bound_cookie(&jar, "consent", &q.token) else {
+        return rejected_consent("consent_cookie_missing_or_invalid", StatusCode::BAD_REQUEST);
+    };
     let mut flow = match mcp_oauth::take_flow(&state.pool, "consent", &q.token, &browser).await {
         Ok(Some(f)) => f,
         Ok(None) => {
-            return rejected_consent(
-                "flow_expired_used_or_cookie_mismatch",
-                StatusCode::BAD_REQUEST,
-            );
+            let reason =
+                mcp_oauth::flow_rejection_reason(&state.pool, "consent", &q.token, &browser).await;
+            return rejected_consent(reason, StatusCode::BAD_REQUEST);
         }
         Err(_) => return internal(),
     };
@@ -392,7 +425,11 @@ pub async fn consent(
         return rejected_consent("client_or_redirect_mismatch", StatusCode::BAD_REQUEST);
     }
     if q.decision == "deny" {
-        return redirect(c, &flow.request, "error", "access_denied");
+        return (
+            jar.remove(flow_cookie("consent", &q.token, String::new(), 300)),
+            redirect(c, &flow.request, "error", "access_denied"),
+        )
+            .into_response();
     }
     let code = generate_opaque_token();
     flow.browser_hash = None;
@@ -402,7 +439,11 @@ pub async fn consent(
     {
         return internal();
     }
-    redirect(c, &flow.request, "code", &code)
+    (
+        jar.remove(flow_cookie("consent", &q.token, String::new(), 300)),
+        redirect(c, &flow.request, "code", &code),
+    )
+        .into_response()
 }
 fn client_auth(
     c: &McpOAuthConfig,
@@ -577,6 +618,36 @@ pub async fn revoke_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn parallel_oauth_flows_have_independent_browser_bindings() {
+        let first = generate_opaque_token();
+        let second = generate_opaque_token();
+        let first_browser = generate_opaque_token();
+        let second_browser = generate_opaque_token();
+        let login = flow_cookie("login", &first, first_browser.clone(), 600);
+        let consent = flow_cookie("consent", &first, first_browser.clone(), 300);
+        let other = flow_cookie("consent", &second, second_browser.clone(), 300);
+        assert_ne!(login.name(), consent.name());
+        assert_ne!(consent.name(), other.name());
+        assert_eq!(consent.http_only(), Some(true));
+        assert_eq!(consent.secure(), Some(true));
+        assert_eq!(consent.same_site(), Some(SameSite::Lax));
+        assert_eq!(consent.max_age().unwrap().whole_seconds(), 300);
+        let jar = CookieJar::new().add(login).add(consent).add(other);
+        assert_eq!(
+            bound_cookie(&jar, "consent", &first),
+            Some(first_browser.clone())
+        );
+        assert_eq!(
+            bound_cookie(&jar, "consent", &second),
+            Some(second_browser.clone())
+        );
+        assert_eq!(bound_cookie(&jar, "login", &first), Some(first_browser));
+        assert!(bound_cookie(&jar, "login", &second).is_none());
+        let jar = jar.remove(flow_cookie("consent", &first, String::new(), 300));
+        assert!(bound_cookie(&jar, "consent", &first).is_none());
+        assert_eq!(bound_cookie(&jar, "consent", &second), Some(second_browser));
+    }
     #[test]
     fn consent_page_preserves_form_origin_without_leaking_callback_query() {
         let page = consent_page("<form method=\"post\"></form>".into());
