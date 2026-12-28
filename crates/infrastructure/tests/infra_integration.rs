@@ -1379,9 +1379,34 @@ async fn mcp_token_is_hashed_downscoped_rotated_revoked_and_expires() {
     let mine = create_project(&pool, tenant, "mine", "Mine", "", Some(user))
         .await
         .unwrap();
-    let foreign = create_project(&pool, tenant, "foreign", "Foreign", "", None)
+    let student_b: Uuid = sqlx::query_scalar("INSERT INTO users (issuer,subject,email,display_name) VALUES ('test',$1,$1,$1) RETURNING id")
+        .bind(format!("mcp-b-{}@unijorge.com.br", Uuid::new_v4())).fetch_one(&pool).await.unwrap();
+    sqlx::query("INSERT INTO tenant_memberships (tenant_id,user_id,role) VALUES ($1,$2,'user')")
+        .bind(tenant)
+        .bind(student_b)
+        .execute(&pool)
         .await
         .unwrap();
+    let foreign = create_project(&pool, tenant, "foreign", "Foreign", "", Some(student_b))
+        .await
+        .unwrap();
+    let student_b_auth = AuthContext {
+        user_id: student_b,
+        role: Role::User,
+        ..auth.clone()
+    };
+    let (student_b_token, _) = mcp::issue_scoped(&pool, &student_b_auth, true)
+        .await
+        .unwrap();
+    let (student_b_resolved, _) = mcp::resolve_scoped(&pool, &student_b_token, false)
+        .await
+        .unwrap()
+        .unwrap();
+    let student_b_scope = ProjectScope::load(&pool, &student_b_resolved)
+        .await
+        .unwrap();
+    assert!(student_b_scope.allows(Some(foreign.id)));
+    assert!(!student_b_scope.allows(Some(mine.id)));
     let (token, _) = mcp::issue(&pool, &auth).await.unwrap();
     let stored: String =
         sqlx::query_scalar("SELECT token_hash FROM mcp_read_tokens WHERE user_id=$1")
@@ -1393,10 +1418,41 @@ async fn mcp_token_is_hashed_downscoped_rotated_revoked_and_expires() {
     assert_eq!(stored, hash_session_token(&token));
     let resolved = mcp::resolve(&pool, &token, false).await.unwrap().unwrap();
     assert_eq!(resolved.role, Role::User);
+    assert!(
+        !mcp::resolve_scoped(&pool, &token, false)
+            .await
+            .unwrap()
+            .unwrap()
+            .1
+    );
     let scope = ProjectScope::load(&pool, &resolved).await.unwrap();
     assert!(scope.allows(Some(mine.id)));
     assert!(!scope.allows(Some(foreign.id)));
+    let (proposal_token, _) = mcp::issue_scoped(&pool, &auth, true).await.unwrap();
+    let (proposal_auth, can_propose) = mcp::resolve_scoped(&pool, &proposal_token, false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(can_propose);
+    assert_eq!(proposal_auth.role, Role::User);
+    let proposal_scope = ProjectScope::load(&pool, &proposal_auth).await.unwrap();
+    assert!(proposal_scope.allows(Some(mine.id)));
+    assert!(!proposal_scope.allows(Some(foreign.id)));
+    assert!(mcp::resolve(&pool, &token, false).await.unwrap().is_none());
     let (next, _) = mcp::issue(&pool, &auth).await.unwrap();
+    assert!(
+        mcp::resolve(&pool, &proposal_token, false)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !mcp::resolve_scoped(&pool, &next, false)
+            .await
+            .unwrap()
+            .unwrap()
+            .1
+    );
     assert!(mcp::resolve(&pool, &token, false).await.unwrap().is_none());
     assert!(mcp::resolve(&pool, &next, false).await.unwrap().is_some());
     sqlx::query("UPDATE mcp_read_tokens SET expires_at=NOW()-INTERVAL '1 second' WHERE user_id=$1")

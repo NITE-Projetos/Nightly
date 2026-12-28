@@ -17,8 +17,9 @@ function McpConnection() {
   const [secret, setSecret] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState("");
-  async function changeToken(revoke: boolean) {
+  async function changeToken(revoke: boolean, proposals = false) {
     if (busy) return;
+    if (proposals && !window.confirm("O novo token substitui o anterior e permite solicitar alterações nos seus projetos. Toda execução ainda exige aprovação humana no Nightly. Continuar?")) return;
     setBusy(true);
     setSecret(null);
     setFeedback("");
@@ -27,7 +28,7 @@ function McpConnection() {
         await api.revokeMcpToken();
         setFeedback("Token revogado.");
       } else {
-        const result = await api.issueMcpToken();
+        const result = await (proposals ? api.issueMcpProposalToken() : api.issueMcpToken());
         setSecret(result.token);
       }
       await qc.invalidateQueries({ queryKey: ["mcp-token"] });
@@ -48,7 +49,7 @@ function McpConnection() {
         <h2 className="font-medium">Conectar IA externa (MCP)</h2>
       </div>
       <p className="text-xs text-[var(--nite-text-muted)]">
-        Somente leitura. A conexão tem acesso apenas aos seus projetos e à sua cota individual, inclusive para administradores.
+        A conexão tem acesso apenas aos seus projetos e à sua cota individual, inclusive para administradores. Alterações exigem token específico e aprovação humana no portal.
       </p>
       {status.isPending ? <p className="text-xs">Consultando disponibilidade...</p> :
         status.isError ? <p className="text-xs">Não foi possível consultar o MCP.</p> :
@@ -76,8 +77,10 @@ function McpConnection() {
           {oauth.isError && <p className="text-xs">Não foi possível consultar as conexões OAuth.</p>}
           <h3 className="text-sm font-medium">Token manual</h3>
           <p className="text-xs">{status.data.expires_at ? "Token ativo até " + new Date(status.data.expires_at).toLocaleString("pt-BR") : "Nenhum token ativo."}</p>
+          {status.data.expires_at && <p className="text-xs">Permissão: {status.data.scope === "propose" && status.data.proposals_enabled ? "Leitura e propostas" : "Somente leitura"}</p>}
           <div className="flex flex-wrap gap-2">
-            <button type="button" disabled={busy} className="nite-btn-primary px-3 py-1.5 text-xs disabled:opacity-50" onClick={() => changeToken(false)}>{status.data.expires_at ? "Substituir token (revoga o anterior)" : "Gerar token de 7 dias"}</button>
+            <button type="button" disabled={busy} className="nite-btn-primary px-3 py-1.5 text-xs disabled:opacity-50" onClick={() => changeToken(false)}>{status.data.expires_at ? "Substituir por token de leitura" : "Gerar token de leitura (7 dias)"}</button>
+            {status.data.proposals_enabled && <button type="button" disabled={busy} className="rounded border border-[var(--nite-border-subtle)] px-3 py-1.5 text-xs disabled:opacity-50" onClick={() => changeToken(false, true)}>Gerar token com propostas (7 dias)</button>}
             {status.data.expires_at && <button type="button" disabled={busy} className="rounded border border-[var(--nite-border-subtle)] px-3 py-1.5 text-xs disabled:opacity-50" onClick={() => changeToken(true)}>Revogar</button>}
           </div>
           {secret && <div className="space-y-2 rounded border border-[var(--nite-border-subtle)] p-3">

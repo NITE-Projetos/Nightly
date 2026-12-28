@@ -1,5 +1,6 @@
 mod mcp;
 mod mcp_oauth;
+mod mcp_proposals;
 mod oidc;
 mod routes;
 
@@ -72,6 +73,7 @@ use utoipa::OpenApi;
         routes::audit_list,
         mcp::token_status,
         mcp::issue_token,
+        mcp::issue_proposal_token,
         mcp::revoke_token,
         mcp_oauth::connections,
         mcp_oauth::revoke_connection,
@@ -240,6 +242,7 @@ async fn main() -> Result<()> {
             "/mcp",
             post(mcp::handle).get(mcp::no_stream).delete(mcp::no_stream),
         )
+        .route("/api/v1/mcp/token/proposals", post(mcp::issue_proposal_token))
         .route(
             "/api/v1/mcp/token",
             get(mcp::token_status)

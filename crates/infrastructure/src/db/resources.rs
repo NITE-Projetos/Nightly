@@ -148,6 +148,25 @@ pub struct ProposedResourceOutcome {
     pub approval: ApprovalRecord,
 }
 
+// Keep a durable audit trail in the same transaction as MCP proposals.
+async fn audit_mcp_proposal(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actor: &str,
+    approval: &ApprovalRecord,
+    user_id: Option<Uuid>,
+) -> Result<(), InfraError> {
+    if !actor.starts_with("mcp:") {
+        return Ok(());
+    }
+    let user_id = user_id.ok_or_else(|| DomainError::Forbidden("identidade MCP ausente".into()))?;
+    sqlx::query(
+        "INSERT INTO audit_events (tenant_id,project_id,resource_id,approval_id,actor_kind,actor_id,action,policy_decision,correlation_id,payload,outcome)
+         VALUES ($1,$2,$3,$4,'user',$5,'mcp_proposal_created','pending_human_approval',$6,jsonb_build_object('action',$7::text),'pending')"
+    ).bind(approval.tenant_id).bind(approval.project_id).bind(approval.resource_id).bind(approval.id)
+        .bind(user_id.to_string()).bind(approval.id.to_string()).bind(&approval.action_name).execute(&mut **tx).await?;
+    Ok(())
+}
+
 // Both proposal paths hold the tenant lock until the approval and reservation commit.
 async fn reserve_resource_delta(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -275,6 +294,19 @@ pub async fn propose_create_resource(
         return Err(
             DomainError::NotFound("projeto não encontrado neste tenant".to_string()).into(),
         );
+    }
+    if params.requested_by_actor.starts_with("mcp:") {
+        // Reject repeated create requests while a proposal for this hostname is live.
+        let busy: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM resources r JOIN approvals a ON a.resource_id=r.id AND a.tenant_id=r.tenant_id
+             WHERE r.tenant_id=$1 AND r.project_id=$2 AND r.name=$3 AND a.action_name IN ('create_lxc','create_vm')
+             AND ((a.status='pending' AND a.expires_at>NOW()) OR
+             (a.status='approved' AND EXISTS (SELECT 1 FROM tasks t WHERE t.tenant_id=a.tenant_id
+              AND t.idempotency_key='approval-exec-' || a.id::text AND t.status IN ('queued','running')))))"
+        ).bind(params.tenant_id).bind(params.project_id).bind(&hostname).fetch_one(&mut *tx).await?;
+        if busy {
+            return Err(DomainError::Conflict("proposta de criacao ja pendente".into()).into());
+        }
     }
 
     let delta = QuotaDelta {
@@ -406,16 +438,21 @@ pub async fn propose_create_resource(
     .fetch_one(&mut *tx)
     .await?;
 
+    let approval = map_approval_row(approval_row);
+    audit_mcp_proposal(
+        &mut tx,
+        &params.requested_by_actor,
+        &approval,
+        params.requested_by_user_id,
+    )
+    .await?;
     tx.commit().await?;
 
     let resource = get_resource(pool, params.tenant_id, resource_id)
         .await?
         .ok_or_else(|| DomainError::Internal("created resource missing".to_string()))?;
 
-    Ok(ProposedResourceOutcome {
-        resource,
-        approval: map_approval_row(approval_row),
-    })
+    Ok(ProposedResourceOutcome { resource, approval })
 }
 
 #[derive(Debug, Clone)]
@@ -486,6 +523,20 @@ pub async fn propose_resource_action(
             res.observed_state
         ))
         .into());
+    }
+    if params.requested_by_actor.starts_with("mcp:") {
+        // Serialize with other MCP proposals for the same resource, including conflicting actions.
+        let busy: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM approvals a WHERE a.tenant_id=$1 AND a.resource_id=$2
+             AND ((a.status='pending' AND a.expires_at>NOW()) OR
+             (a.status='approved' AND EXISTS (SELECT 1 FROM tasks t WHERE t.tenant_id=a.tenant_id
+              AND t.idempotency_key='approval-exec-' || a.id::text AND t.status IN ('queued','running')))))"
+        ).bind(params.tenant_id).bind(res.id).fetch_one(&mut *tx).await?;
+        if busy {
+            return Err(
+                DomainError::Conflict("ja existe operacao pendente para o recurso".into()).into(),
+            );
+        }
     }
 
     let expires_at = Utc::now() + Duration::minutes(60);
@@ -635,8 +686,16 @@ pub async fn propose_resource_action(
     .fetch_one(&mut *tx)
     .await?;
 
+    let approval = map_approval_row(approval_row);
+    audit_mcp_proposal(
+        &mut tx,
+        &params.requested_by_actor,
+        &approval,
+        params.requested_by_user_id,
+    )
+    .await?;
     tx.commit().await?;
-    Ok(map_approval_row(approval_row))
+    Ok(approval)
 }
 
 pub async fn mark_resource_provisioned(

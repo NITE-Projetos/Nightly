@@ -727,6 +727,8 @@ pub struct ApproveExecutionResponse {
 pub struct McpTokenStatusDto {
     pub enabled: bool,
     pub expires_at: Option<DateTime<Utc>>,
+    pub scope: Option<String>,
+    pub proposals_enabled: bool,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]

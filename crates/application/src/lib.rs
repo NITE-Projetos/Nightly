@@ -53,6 +53,7 @@ pub struct AppConfig {
     pub json_logs: bool,
     pub dev_auth_bypass: bool,
     pub mcp_enabled: bool,
+    pub mcp_proposals_enabled: bool,
     pub mcp_oauth: Option<McpOAuthConfig>,
     pub bootstrap_admin_email: String,
     pub session_ttl_hours: i64,
@@ -167,6 +168,7 @@ impl AppConfig {
         }
 
         let mcp_enabled = env_bool("NIGHTLY_MCP_ENABLED", false);
+        let mcp_proposals_enabled = mcp_enabled && env_bool("NIGHTLY_MCP_PROPOSALS_ENABLED", false);
         let mcp_oauth = if env_bool("NIGHTLY_MCP_OAUTH_ENABLED", false) {
             anyhow::ensure!(
                 mcp_enabled && entra.is_configured() && entra.client_secret.is_some(),
@@ -248,6 +250,7 @@ impl AppConfig {
             json_logs,
             dev_auth_bypass,
             mcp_enabled,
+            mcp_proposals_enabled,
             mcp_oauth,
             bootstrap_admin_email,
             session_ttl_hours,

@@ -757,6 +757,35 @@
         }
       }
     },
+    "/api/v1/mcp/token/proposals": {
+      "post": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "issue_proposal_token",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpTokenIssuedDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        }
+      }
+    },
     "/api/v1/me": {
       "get": {
         "tags": [
@@ -2103,7 +2132,8 @@
       "McpTokenStatusDto": {
         "type": "object",
         "required": [
-          "enabled"
+          "enabled",
+          "proposals_enabled"
         ],
         "properties": {
           "enabled": {
@@ -2115,6 +2145,15 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "proposals_enabled": {
+            "type": "boolean"
+          },
+          "scope": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
