@@ -8,6 +8,7 @@ members = [
     "crates/infrastructure",
     "crates/queue",
     "crates/ai",
+    "crates/operations",
     "crates/application",
     "services/api",
     "services/worker",
@@ -26,6 +27,7 @@ nightly-api-contract = { path = "crates/api-contract" }
 nightly-infrastructure = { path = "crates/infrastructure" }
 nightly-queue = { path = "crates/queue" }
 nightly-ai = { path = "crates/ai" }
+nightly-operations = { path = "crates/operations" }
 nightly-application = { path = "crates/application" }
 
 tokio = { version = "1", features = ["full"] }

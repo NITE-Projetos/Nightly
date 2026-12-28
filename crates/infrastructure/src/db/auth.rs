@@ -462,6 +462,10 @@ pub async fn set_tenant_user_status(
             .bind(user_id)
             .execute(&mut *tx)
             .await?;
+        sqlx::query("DELETE FROM mcp_read_tokens WHERE user_id=$1")
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await?;
     }
     sqlx::query(
         "INSERT INTO audit_events (tenant_id,actor_kind,actor_id,action,policy_decision,correlation_id,payload,outcome) VALUES ($1,'user',$2,'user_status_updated','allowed',$3,jsonb_build_object('user_id',$4::uuid,'status',$5::text),'succeeded')",

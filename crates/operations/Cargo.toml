@@ -1,0 +1,13 @@
+[package]
+name = "nightly-operations"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
+nightly-domain.workspace = true
+nightly-infrastructure.workspace = true
+nightly-policy.workspace = true
+sqlx.workspace = true
+uuid.workspace = true

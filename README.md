@@ -55,3 +55,7 @@ No Microsoft Entra ID App Registration, adicione as Redirect URIs:
 Preencha `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_CLIENT_SECRET` e `BOOTSTRAP_ADMIN_EMAIL` no `.env`.
 
 Enquanto `APP_ENV=development` em loopback (`127.0.0.1`), `NIGHTLY_DEV_AUTH_BYPASS=true` libera o login rápido auditado na tela `/login`. Em produção, esse endpoint permanece bloqueado por código.
+
+## MCP externo (somente leitura)
+
+A primeira etapa de MCP utiliza os servicos operacionais compartilhados e um token individual revogavel. E desabilitada por padrao; consulte [a arquitetura e o roteiro de homologacao com Nginx](docs/architecture/2026-12-28-nightly-mcp-readonly.md).

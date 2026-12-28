@@ -1,10 +1,77 @@
 "use client";
 
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { Bot, Send, ShieldCheck } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Bot, Send, ShieldCheck, Plug, Copy } from "lucide-react";
 import { useState } from "react";
 import { AppShell } from "@/components/app-shell";
 import { api, type AiChatResponse } from "@/lib/api-client";
+
+function McpConnection() {
+  const qc = useQueryClient();
+  const status = useQuery({ queryKey: ["mcp-token"], queryFn: api.mcpTokenStatus, retry: false });
+  const [secret, setSecret] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState("");
+  async function changeToken(revoke: boolean) {
+    if (busy) return;
+    setBusy(true);
+    setSecret(null);
+    setFeedback("");
+    try {
+      if (revoke) {
+        await api.revokeMcpToken();
+        setFeedback("Token revogado.");
+      } else {
+        const result = await api.issueMcpToken();
+        setSecret(result.token);
+      }
+      await qc.invalidateQueries({ queryKey: ["mcp-token"] });
+    } catch {
+      setFeedback("Não foi possível atualizar a conexão. Verifique sua sessão e tente novamente.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function copy(value: string) {
+    try { await navigator.clipboard.writeText(value); setFeedback("Copiado."); }
+    catch { setFeedback("Não foi possível copiar automaticamente."); }
+  }
+  return (
+    <section className="nite-card mb-4 space-y-3 p-4">
+      <div className="flex items-center gap-2">
+        <Plug className="h-4 w-4 text-[var(--nite-brand-accent)]" />
+        <h2 className="font-medium">Conectar IA externa (MCP)</h2>
+      </div>
+      <p className="text-xs text-[var(--nite-text-muted)]">
+        Somente leitura. A conexão tem acesso apenas aos seus projetos e à sua cota individual, inclusive para administradores.
+      </p>
+      {status.isPending ? <p className="text-xs">Consultando disponibilidade...</p> :
+        status.isError ? <p className="text-xs">Não foi possível consultar o MCP.</p> :
+        !status.data?.enabled ? <p className="text-xs">Integração MCP desabilitada neste ambiente.</p> : (
+        <>
+          <div className="flex flex-wrap items-center gap-2">
+            <code className="text-xs">/mcp</code>
+            <button type="button" className="nite-btn-primary flex items-center gap-1 px-2 py-1 text-xs" onClick={() => copy(window.location.origin + "/mcp")}><Copy className="h-3 w-3" /> Copiar URL</button>
+          </div>
+          <p className="text-xs">{status.data.expires_at ? "Token ativo até " + new Date(status.data.expires_at).toLocaleString("pt-BR") : "Nenhum token ativo."}</p>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" disabled={busy} className="nite-btn-primary px-3 py-1.5 text-xs disabled:opacity-50" onClick={() => changeToken(false)}>{status.data.expires_at ? "Substituir token (revoga o anterior)" : "Gerar token de 7 dias"}</button>
+            {status.data.expires_at && <button type="button" disabled={busy} className="rounded border border-[var(--nite-border-subtle)] px-3 py-1.5 text-xs disabled:opacity-50" onClick={() => changeToken(true)}>Revogar</button>}
+          </div>
+          {secret && <div className="space-y-2 rounded border border-[var(--nite-border-subtle)] p-3">
+            <p className="text-xs">Copie agora; o token não será exibido novamente. Configure o cabeçalho Authorization: Bearer no cliente compatível.</p>
+            <input readOnly value={secret} className="w-full rounded bg-black/30 p-2 font-mono text-xs" aria-label="Token MCP" />
+            <div className="flex gap-2">
+              <button type="button" className="nite-btn-primary px-2 py-1 text-xs" onClick={() => copy(secret)}>Copiar token</button>
+              <button type="button" className="text-xs" onClick={() => setSecret(null)}>Ocultar</button>
+            </div>
+          </div>}
+        </>
+      )}
+      {feedback && <p role="status" className="text-xs">{feedback}</p>}
+    </section>
+  );
+}
 
 export default function AiPage() {
   const [provider, setProvider] = useState("auto");
@@ -71,6 +138,8 @@ export default function AiPage() {
           </select>
         </div>
       </div>
+
+      <McpConnection />
 
       <div className="mb-4 flex flex-wrap gap-2">
         {(providersQuery.data ?? []).map((p) => (

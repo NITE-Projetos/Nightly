@@ -20,28 +20,26 @@ use nightly_domain::{
 use nightly_infrastructure::db::{
     ai::list_conversations,
     approvals::{
-        approve_approval_and_create_task, create_plan_task, get_approval, list_approvals,
-        reject_approval,
+        approve_approval_and_create_task, create_plan_task, get_approval, reject_approval,
     },
-    audit::{NewAuditEvent, list_audit_events, record_audit_event},
+    audit::{NewAuditEvent, record_audit_event},
     auth::{
         UpsertUserParams, consume_oidc_state, create_session, delete_session,
         generate_opaque_token, list_tenant_users, resolve_session, set_tenant_user_role,
         set_tenant_user_status, store_oidc_state, upsert_user_and_nite_membership,
     },
-    projects::{
-        ProjectScope, create_project, get_project, list_projects, list_user_project_access,
-    },
+    projects::{ProjectScope, create_project, get_project, list_user_project_access},
     quotas::{
-        ReserveQuotaParams, get_tenant_quota_summary, get_user_quota_summary,
-        reserve_quota_and_create_task, upsert_tenant_quota_policy, upsert_user_quota_policy,
+        ReserveQuotaParams, get_user_quota_summary, reserve_quota_and_create_task,
+        upsert_tenant_quota_policy, upsert_user_quota_policy,
     },
     resources::{
-        ProposeActionParams, ProposeCreateResourceParams, list_resources, propose_create_resource,
+        ProposeActionParams, ProposeCreateResourceParams, propose_create_resource,
         propose_resource_action,
     },
-    tasks::{create_task, get_task, list_task_events, list_tasks},
+    tasks::{create_task, get_task, list_task_events},
 };
+use nightly_operations::Queries;
 use nightly_queue::{PlatformJob, TaskQueue};
 use serde::Deserialize;
 use uuid::Uuid;
@@ -99,7 +97,10 @@ impl IntoResponse for ApiError {
     }
 }
 
-async fn require_auth(state: &AppState, jar: &CookieJar) -> Result<AuthContext, ApiError> {
+pub(crate) async fn require_auth(
+    state: &AppState,
+    jar: &CookieJar,
+) -> Result<AuthContext, ApiError> {
     let Some(cookie) = jar.get(SESSION_COOKIE_NAME) else {
         return Err(DomainError::Unauthorized("sessão ausente".to_string()).into());
     };
@@ -113,7 +114,7 @@ async fn require_auth(state: &AppState, jar: &CookieJar) -> Result<AuthContext, 
     Ok(auth)
 }
 
-fn require_csrf(auth: &AuthContext, headers: &HeaderMap) -> Result<(), ApiError> {
+pub(crate) fn require_csrf(auth: &AuthContext, headers: &HeaderMap) -> Result<(), ApiError> {
     let supplied = headers
         .get("x-csrf-token")
         .and_then(|v| v.to_str().ok())
@@ -534,7 +535,9 @@ pub async fn admin_user_status_update(
         "active" => true,
         "disabled" => false,
         _ => {
-            return Err(DomainError::Validation("status deve ser active ou disabled".into()).into());
+            return Err(
+                DomainError::Validation("status deve ser active ou disabled".into()).into(),
+            );
         }
     };
     let updated = set_tenant_user_status(
@@ -559,15 +562,16 @@ pub async fn cluster_overview(
     jar: CookieJar,
 ) -> Result<Json<ClusterOverviewDto>, ApiError> {
     let auth = require_auth(&state, &jar).await?;
-    nightly_policy::authorize(auth.role, Permission::ClusterRead)?;
-    let mut overview = state.proxmox.get_overview().await;
-    if auth.role != Role::Admin {
-        ProjectScope::load(&state.pool, &auth)
-            .await?
-            .filter_guests(&state.pool, &mut overview.guests)
-            .await?;
-    }
-    Ok(Json(overview.into()))
+    Ok(Json(
+        Queries {
+            pool: &state.pool,
+            proxmox: &state.proxmox,
+            auth: &auth,
+        }
+        .cluster()
+        .await?
+        .into(),
+    ))
 }
 
 #[utoipa::path(
@@ -640,10 +644,13 @@ pub async fn projects_list(
     jar: CookieJar,
 ) -> Result<Json<Vec<ProjectDto>>, ApiError> {
     let auth = require_auth(&state, &jar).await?;
-    nightly_policy::authorize(auth.role, Permission::ProjectRead)?;
-    let mut list = list_projects(&state.pool, auth.tenant_id).await?;
-    let scope = ProjectScope::load(&state.pool, &auth).await?;
-    list.retain(|r| scope.allows(Some(r.id)));
+    let list = Queries {
+        pool: &state.pool,
+        proxmox: &state.proxmox,
+        auth: &auth,
+    }
+    .projects()
+    .await?;
     Ok(Json(list.into_iter().map(Into::into).collect()))
 }
 
@@ -744,13 +751,16 @@ pub async fn quotas_get(
     jar: CookieJar,
 ) -> Result<Json<QuotaSummaryDto>, ApiError> {
     let auth = require_auth(&state, &jar).await?;
-    nightly_policy::authorize(auth.role, Permission::QuotaRead)?;
-    let summary = if auth.role == Role::Admin {
-        get_tenant_quota_summary(&state.pool, auth.tenant_id).await?
-    } else {
-        get_user_quota_summary(&state.pool, auth.tenant_id, auth.user_id).await?
-    };
-    Ok(Json(summary.into()))
+    Ok(Json(
+        Queries {
+            pool: &state.pool,
+            proxmox: &state.proxmox,
+            auth: &auth,
+        }
+        .quotas()
+        .await?
+        .into(),
+    ))
 }
 
 #[utoipa::path(get, path = "/api/v1/admin/users/{user_id}/quotas", params(("user_id" = Uuid, Path)), responses((status = 200, body = QuotaSummaryDto)))]
@@ -977,9 +987,13 @@ pub async fn tasks_list(
     jar: CookieJar,
 ) -> Result<Json<Vec<TaskDto>>, ApiError> {
     let auth = require_auth(&state, &jar).await?;
-    nightly_policy::authorize(auth.role, Permission::TaskRead)?;
-    let scope = ProjectScope::load(&state.pool, &auth).await?;
-    let list = list_tasks(&state.pool, auth.tenant_id, scope.project_ids(), 50).await?;
+    let list = Queries {
+        pool: &state.pool,
+        proxmox: &state.proxmox,
+        auth: &auth,
+    }
+    .tasks()
+    .await?;
     Ok(Json(list.into_iter().map(Into::into).collect()))
 }
 
@@ -995,14 +1009,16 @@ pub async fn tasks_get(
     Path(task_id): Path<Uuid>,
 ) -> Result<Json<TaskDto>, ApiError> {
     let auth = require_auth(&state, &jar).await?;
-    nightly_policy::authorize(auth.role, Permission::TaskRead)?;
-    let task = get_task(&state.pool, auth.tenant_id, task_id)
+    Ok(Json(
+        Queries {
+            pool: &state.pool,
+            proxmox: &state.proxmox,
+            auth: &auth,
+        }
+        .task(task_id)
         .await?
-        .ok_or_else(|| DomainError::NotFound("tarefa não encontrada".to_string()))?;
-    ProjectScope::load(&state.pool, &auth)
-        .await?
-        .require(task.project_id)?;
-    Ok(Json(task.into()))
+        .into(),
+    ))
 }
 
 pub async fn tasks_events_sse(
@@ -1185,9 +1201,13 @@ pub async fn audit_list(
     jar: CookieJar,
 ) -> Result<Json<Vec<AuditEventDto>>, ApiError> {
     let auth = require_auth(&state, &jar).await?;
-    nightly_policy::authorize(auth.role, Permission::AuditRead)?;
-    let scope = ProjectScope::load(&state.pool, &auth).await?;
-    let events = list_audit_events(&state.pool, auth.tenant_id, scope.project_ids(), 100).await?;
+    let events = Queries {
+        pool: &state.pool,
+        proxmox: &state.proxmox,
+        auth: &auth,
+    }
+    .audit(100)
+    .await?;
     Ok(Json(events.into_iter().map(Into::into).collect()))
 }
 
@@ -1217,9 +1237,16 @@ pub async fn cluster_catalog(
     jar: CookieJar,
 ) -> Result<Json<ClusterCatalogDto>, ApiError> {
     let auth = require_auth(&state, &jar).await?;
-    nightly_policy::authorize(auth.role, Permission::ResourceCreate)?;
-    let catalog = state.proxmox.get_catalog().await;
-    Ok(Json(catalog.into()))
+    Ok(Json(
+        Queries {
+            pool: &state.pool,
+            proxmox: &state.proxmox,
+            auth: &auth,
+        }
+        .catalog()
+        .await?
+        .into(),
+    ))
 }
 
 #[utoipa::path(
@@ -1261,9 +1288,13 @@ pub async fn resources_list(
         auth.tenant_id,
     )
     .await;
-    let mut list = list_resources(&state.pool, auth.tenant_id, None).await?;
-    let scope = ProjectScope::load(&state.pool, &auth).await?;
-    list.retain(|r| scope.allows(Some(r.project_id)));
+    let list = Queries {
+        pool: &state.pool,
+        proxmox: &state.proxmox,
+        auth: &auth,
+    }
+    .resources(None)
+    .await?;
     Ok(Json(list.into_iter().map(Into::into).collect()))
 }
 
@@ -1273,13 +1304,14 @@ pub async fn resources_live(
     jar: CookieJar,
 ) -> Result<Json<Vec<ProxmoxGuestDto>>, ApiError> {
     let auth = require_auth(&state, &jar).await?;
-    nightly_policy::authorize(auth.role, Permission::ProjectRead)?;
-    let mut overview = state.proxmox.get_overview().await;
-    ProjectScope::load(&state.pool, &auth)
-        .await?
-        .filter_guests(&state.pool, &mut overview.guests)
-        .await?;
-    Ok(Json(overview.guests.into_iter().map(Into::into).collect()))
+    let guests = Queries {
+        pool: &state.pool,
+        proxmox: &state.proxmox,
+        auth: &auth,
+    }
+    .live_resources()
+    .await?;
+    Ok(Json(guests.into_iter().map(Into::into).collect()))
 }
 
 #[utoipa::path(
@@ -1306,7 +1338,13 @@ pub async fn project_resources_list(
         auth.tenant_id,
     )
     .await;
-    let list = list_resources(&state.pool, auth.tenant_id, Some(project_id)).await?;
+    let list = Queries {
+        pool: &state.pool,
+        proxmox: &state.proxmox,
+        auth: &auth,
+    }
+    .resources(Some(project_id))
+    .await?;
     Ok(Json(list.into_iter().map(Into::into).collect()))
 }
 
@@ -1493,9 +1531,13 @@ pub async fn approvals_list(
     jar: CookieJar,
 ) -> Result<Json<Vec<ApprovalDto>>, ApiError> {
     let auth = require_auth(&state, &jar).await?;
-    nightly_policy::authorize(auth.role, Permission::ApprovalRead)?;
-    let scope = ProjectScope::load(&state.pool, &auth).await?;
-    let list = list_approvals(&state.pool, auth.tenant_id, scope.project_ids(), None).await?;
+    let list = Queries {
+        pool: &state.pool,
+        proxmox: &state.proxmox,
+        auth: &auth,
+    }
+    .approvals(None)
+    .await?;
     Ok(Json(list.into_iter().map(Into::into).collect()))
 }
 

@@ -172,6 +172,9 @@ export const api = {
     }),
   listTasks: () => request<TaskDto[]>("/api/v1/tasks"),
   getTask: (taskId: string) => request<TaskDto>(`/api/v1/tasks/${taskId}`),
+  mcpTokenStatus: () => request<components["schemas"]["McpTokenStatusDto"]>("/api/v1/mcp/token"),
+  issueMcpToken: () => request<components["schemas"]["McpTokenIssuedDto"]>("/api/v1/mcp/token", { method: "POST" }),
+  revokeMcpToken: () => request<void>("/api/v1/mcp/token", { method: "DELETE" }),
   listAiProviders: () => request<AiProviderStatusDto[]>("/api/v1/ai/providers"),
   listAiConversations: () => request<AiConversationDto[]>("/api/v1/ai/conversations"),
   aiChat: (body: AiChatRequest) =>

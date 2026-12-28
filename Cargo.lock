@@ -1625,6 +1625,7 @@ dependencies = [
  "nightly-domain",
  "nightly-infrastructure",
  "nightly-observability",
+ "nightly-operations",
  "nightly-policy",
  "reqwest",
  "schemars",
@@ -1656,6 +1657,7 @@ dependencies = [
  "nightly-domain",
  "nightly-infrastructure",
  "nightly-observability",
+ "nightly-operations",
  "nightly-policy",
  "nightly-queue",
  "rand 0.9.5",
@@ -1751,6 +1753,18 @@ dependencies = [
  "serde_json",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "nightly-operations"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "nightly-domain",
+ "nightly-infrastructure",
+ "nightly-policy",
+ "sqlx",
+ "uuid",
 ]
 
 [[package]]

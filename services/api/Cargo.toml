@@ -23,6 +23,7 @@ nightly-application.workspace = true
 nightly-domain.workspace = true
 nightly-infrastructure.workspace = true
 nightly-observability.workspace = true
+nightly-operations.workspace = true
 nightly-policy.workspace = true
 nightly-queue.workspace = true
 rand.workspace = true

@@ -253,3 +253,11 @@ cargo test --locked --workspace
 - `apps/web/src/app/approvals/page.tsx` — redirecionamento para `/resources`.
 - `apps/web/src/components/app-shell.tsx` — navegação atualizada sem página separada de aprovações.
 - `migrations/0003_reusable_released_vmids.sql`, `migrations/0004_require_saved_approval_plans.sql`, `migrations/0005_bind_approvals_to_plan_tasks.sql`, `migrations/0006_resize_reservations.sql` e `migrations/0007_project_memberships.sql` — reutilização de VMID, vínculo entre revisão e execução, reservas de resize e vínculos por projeto.
+
+## Pós-MVP — MCP somente leitura (28/12/2026)
+
+- Nova camada `nightly-operations` concentra consultas com RBAC e escopo de projeto, compartilhadas entre REST e agente nativo; o MCP usa essas consultas sem passar pelo provedor de IA. A consulta de cotas do agente agora respeita a cota individual de usuários comuns.
+- O servidor /mcp oferece sete ferramentas de leitura por Streamable HTTP; não chama a fila, não aprova solicitações e não executa OpenTofu. A listagem REST mantém a reconciliação preexistente.
+- A migração 0011 adiciona credenciais exclusivas do MCP com hash, expiração, rotação e revogação. A página IA Operacional mantém o chat nativo e permite gerar/copiar/revogar o token quando habilitado. Tokens são limitados aos projetos próprios/compartilhados e à cota individual, inclusive para administradores.
+- MCP desabilitado por padrão; OAuth dos clientes, escopos granulares, acesso administrativo global e ferramentas de proposta ficam para etapas posteriores. O proxy reverso existente é Nginx; cenário e roteiro de publicação documentados em `docs/architecture/2026-12-28-nightly-mcp-readonly.md`.
+- A compilação e os testes unitários de API, IA, domínio e política passaram. O teste integrado de credenciais foi compilado; a execução depende de PostgreSQL de testes, pois initdb foi bloqueado neste ambiente Windows (erro 87). Não foi acessado o Proxmox real nem alterada a produção.

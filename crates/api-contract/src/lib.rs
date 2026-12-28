@@ -722,3 +722,15 @@ pub struct ApproveExecutionResponse {
     pub approval: ApprovalDto,
     pub task: TaskDto,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct McpTokenStatusDto {
+    pub enabled: bool,
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct McpTokenIssuedDto {
+    pub token: String,
+    pub expires_at: DateTime<Utc>,
+}

@@ -10,15 +10,11 @@ use nightly_infrastructure::{
     ProxmoxReadOnlyClient,
     db::{
         ai::{NewToolCall, append_message, ensure_conversation, record_tool_call},
-        approvals::list_approvals,
         audit::{NewAuditEvent, record_audit_event},
-        projects::list_projects,
-        quotas::get_tenant_quota_summary,
         resources::{
-            ProposeActionParams, ProposeCreateResourceParams, list_resources,
-            propose_create_resource, propose_resource_action,
+            ProposeActionParams, ProposeCreateResourceParams, propose_create_resource,
+            propose_resource_action,
         },
-        tasks::get_task,
     },
 };
 use nightly_observability::redact_secrets;
@@ -443,9 +439,14 @@ pub async fn execute_policy_gated_tool(
     }
 
     let scope = ProjectScope::load(pool, auth).await?;
+    let queries = nightly_operations::Queries {
+        pool,
+        proxmox,
+        auth,
+    };
     let (policy_decision, result_summary, approval_id_out) = match tc.name.as_str() {
         "get_cluster_status" => {
-            let ov = proxmox.get_overview().await;
+            let ov = queries.cluster().await?;
             (
                 "allowed",
                 serde_json::json!({
@@ -461,10 +462,7 @@ pub async fn execute_policy_gated_tool(
             )
         }
         "list_cluster_guests" => {
-            let mut ov = proxmox.get_overview().await;
-            if auth.role != nightly_domain::Role::Admin {
-                scope.filter_guests(pool, &mut ov.guests).await?;
-            }
+            let ov = queries.cluster().await?;
             (
                 "allowed",
                 serde_json::json!({ "count": ov.guests.len(), "guests": ov.guests }),
@@ -472,7 +470,7 @@ pub async fn execute_policy_gated_tool(
             )
         }
         "list_available_templates" => {
-            let cat = proxmox.get_catalog().await;
+            let cat = queries.catalog().await?;
             (
                 "allowed",
                 serde_json::json!({
@@ -484,8 +482,7 @@ pub async fn execute_policy_gated_tool(
             )
         }
         "list_projects" => {
-            let mut projects = list_projects(pool, auth.tenant_id).await?;
-            projects.retain(|r| scope.allows(Some(r.id)));
+            let projects = queries.projects().await?;
             (
                 "allowed",
                 serde_json::json!({ "count": projects.len(), "projects": projects }),
@@ -495,8 +492,7 @@ pub async fn execute_policy_gated_tool(
         "list_project_resources" => {
             let args: ListProjectResourcesArgs = serde_json::from_value(tc.arguments.clone())
                 .map_err(|e| AiError::SchemaValidation(e.to_string()))?;
-            let mut list = list_resources(pool, auth.tenant_id, args.project_id).await?;
-            list.retain(|r| scope.allows(Some(r.project_id)));
+            let list = queries.resources(args.project_id).await?;
             (
                 "allowed",
                 serde_json::json!({ "count": list.len(), "resources": list }),
@@ -506,13 +502,7 @@ pub async fn execute_policy_gated_tool(
         "list_approvals" => {
             let args: ListApprovalsArgs = serde_json::from_value(tc.arguments.clone())
                 .map_err(|e| AiError::SchemaValidation(e.to_string()))?;
-            let list = list_approvals(
-                pool,
-                auth.tenant_id,
-                scope.project_ids(),
-                args.status.as_deref(),
-            )
-            .await?;
+            let list = queries.approvals(args.status.as_deref()).await?;
 
             (
                 "allowed",
@@ -521,7 +511,7 @@ pub async fn execute_policy_gated_tool(
             )
         }
         "get_quota_summary" => {
-            let summary = get_tenant_quota_summary(pool, auth.tenant_id).await?;
+            let summary = queries.quotas().await?;
             (
                 "allowed",
                 serde_json::to_value(summary).unwrap_or_default(),
@@ -531,21 +521,13 @@ pub async fn execute_policy_gated_tool(
         "get_task_status" => {
             let args: TaskStatusArgs = serde_json::from_value(tc.arguments.clone())
                 .map_err(|e| AiError::SchemaValidation(e.to_string()))?;
-            let task = get_task(pool, auth.tenant_id, args.task_id)
-                .await?
-                .filter(|r| scope.allows(r.project_id));
+            let task = queries.task(args.task_id).await?;
             ("allowed", serde_json::json!({ "task": task }), None)
         }
         "list_recent_audit_events" => {
             let args: RecentAuditArgs = serde_json::from_value(tc.arguments.clone())
                 .unwrap_or(RecentAuditArgs { limit: 20 });
-            let events = nightly_infrastructure::db::audit::list_audit_events(
-                pool,
-                auth.tenant_id,
-                scope.project_ids(),
-                args.limit.clamp(1, 50),
-            )
-            .await?;
+            let events = queries.audit(args.limit.clamp(1, 50)).await?;
 
             (
                 "allowed",

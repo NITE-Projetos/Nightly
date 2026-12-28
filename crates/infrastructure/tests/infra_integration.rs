@@ -1350,3 +1350,70 @@ async fn cluster_reconciliation_marks_externally_deleted_guest_and_populates_lxc
         .unwrap();
     srv.abort();
 }
+
+#[tokio::test]
+async fn mcp_token_is_hashed_downscoped_rotated_revoked_and_expires() {
+    use nightly_domain::{AuthContext, Role};
+    use nightly_infrastructure::db::{auth::hash_session_token, mcp, projects::ProjectScope};
+    let pool = setup_test_pool().await;
+    let tenant = create_test_tenant(&pool, "mcp").await;
+    let user: Uuid = sqlx::query_scalar("INSERT INTO users (issuer,subject,email,display_name) VALUES ('test',$1,$1,$1) RETURNING id")
+        .bind(format!("mcp-{}@unijorge.com.br", Uuid::new_v4())).fetch_one(&pool).await.unwrap();
+    sqlx::query("INSERT INTO tenant_memberships (tenant_id,user_id,role) VALUES ($1,$2,'admin')")
+        .bind(tenant)
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let auth = AuthContext {
+        user_id: user,
+        tenant_id: tenant,
+        role: Role::Admin,
+        email: "test@unijorge.com.br".into(),
+        display_name: "Test".into(),
+        tenant_slug: "test".into(),
+        tenant_name: "Test".into(),
+        session_id: Uuid::new_v4(),
+        csrf_token: "".into(),
+    };
+    let mine = create_project(&pool, tenant, "mine", "Mine", "", Some(user))
+        .await
+        .unwrap();
+    let foreign = create_project(&pool, tenant, "foreign", "Foreign", "", None)
+        .await
+        .unwrap();
+    let (token, _) = mcp::issue(&pool, &auth).await.unwrap();
+    let stored: String =
+        sqlx::query_scalar("SELECT token_hash FROM mcp_read_tokens WHERE user_id=$1")
+            .bind(user)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_ne!(stored, token);
+    assert_eq!(stored, hash_session_token(&token));
+    let resolved = mcp::resolve(&pool, &token, false).await.unwrap().unwrap();
+    assert_eq!(resolved.role, Role::User);
+    let scope = ProjectScope::load(&pool, &resolved).await.unwrap();
+    assert!(scope.allows(Some(mine.id)));
+    assert!(!scope.allows(Some(foreign.id)));
+    let (next, _) = mcp::issue(&pool, &auth).await.unwrap();
+    assert!(mcp::resolve(&pool, &token, false).await.unwrap().is_none());
+    assert!(mcp::resolve(&pool, &next, false).await.unwrap().is_some());
+    sqlx::query("UPDATE mcp_read_tokens SET expires_at=NOW()-INTERVAL '1 second' WHERE user_id=$1")
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(mcp::resolve(&pool, &next, false).await.unwrap().is_none());
+    let (next, _) = mcp::issue(&pool, &auth).await.unwrap();
+    mcp::revoke(&pool, &auth).await.unwrap();
+    assert!(mcp::resolve(&pool, &next, false).await.unwrap().is_none());
+    let (next, _) = mcp::issue(&pool, &auth).await.unwrap();
+    sqlx::query("UPDATE users SET status='disabled' WHERE id=$1")
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(mcp::resolve(&pool, &next, false).await.unwrap().is_none());
+    assert!(mcp::issue(&pool, &auth).await.is_err());
+}

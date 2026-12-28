@@ -1,3 +1,4 @@
+mod mcp;
 mod oidc;
 mod routes;
 
@@ -68,6 +69,9 @@ use utoipa::OpenApi;
         routes::ai_conversations_list,
         routes::ai_chat,
         routes::audit_list,
+        mcp::token_status,
+        mcp::issue_token,
+        mcp::revoke_token,
     ),
     components(schemas(
         HealthResponse,
@@ -110,6 +114,8 @@ use utoipa::OpenApi;
         AiChatRequest,
         AiChatResponse,
         AiConversationDto,
+        McpTokenStatusDto,
+        McpTokenIssuedDto,
     ))
 )]
 struct ApiDoc;
@@ -214,6 +220,16 @@ async fn main() -> Result<()> {
 
     let metrics_handle_clone = metrics_handle.clone();
     let app = Router::new()
+        .route(
+            "/mcp",
+            post(mcp::handle).get(mcp::no_stream).delete(mcp::no_stream),
+        )
+        .route(
+            "/api/v1/mcp/token",
+            get(mcp::token_status)
+                .post(mcp::issue_token)
+                .delete(mcp::revoke_token),
+        )
         .route("/api/v1/health", get(routes::health))
         .route("/api/v1/openapi.json", get(openapi_json))
         .route(

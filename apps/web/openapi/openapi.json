@@ -210,11 +210,43 @@
     },
     "/api/v1/admin/users/{user_id}/status": {
       "put": {
-        "tags": ["routes"],
+        "tags": [
+          "routes"
+        ],
         "operationId": "admin_user_status_update",
-        "parameters": [{"name":"user_id","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}],
-        "requestBody": {"content":{"application/json":{"schema":{"$ref":"#/components/schemas/UpdateUserStatusRequest"}}},"required":true},
-        "responses": {"200":{"description":"","content":{"application/json":{"schema":{"$ref":"#/components/schemas/TenantUserDto"}}}}}
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateUserStatusRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TenantUserDto"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/ai/chat": {
@@ -601,6 +633,73 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/v1/mcp/token": {
+      "get": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "token_status",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpTokenStatusDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "issue_token",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpTokenIssuedDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          },
+          "404": {
+            "description": ""
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "revoke_token",
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
           }
         }
       }
@@ -1888,6 +1987,40 @@
           }
         }
       },
+      "McpTokenIssuedDto": {
+        "type": "object",
+        "required": [
+          "token",
+          "expires_at"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "token": {
+            "type": "string"
+          }
+        }
+      },
+      "McpTokenStatusDto": {
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
       "MeResponse": {
         "type": "object",
         "required": [
@@ -2649,8 +2782,14 @@
       },
       "UpdateUserStatusRequest": {
         "type": "object",
-        "required": ["status"],
-        "properties": {"status":{"type":"string"}}
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string"
+          }
+        }
       },
       "UserProjectAccessDto": {
         "type": "object",

@@ -167,6 +167,22 @@ pub fn tool_catalog() -> Vec<ToolDefinition> {
 
 pub fn read_only_tool_catalog() -> Vec<ToolDefinition> {
     tool_catalog()
+        .into_iter()
+        .filter(|tool| {
+            matches!(
+                tool.name.as_str(),
+                "get_cluster_status"
+                    | "list_cluster_guests"
+                    | "list_available_templates"
+                    | "list_projects"
+                    | "list_project_resources"
+                    | "list_approvals"
+                    | "get_quota_summary"
+                    | "get_task_status"
+                    | "list_recent_audit_events"
+            )
+        })
+        .collect()
 }
 
 pub fn required_permission_for_tool(tool_name: &str) -> Result<Permission, AiError> {

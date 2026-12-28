@@ -11,6 +11,7 @@ jsonschema.workspace = true
 nightly-domain.workspace = true
 nightly-infrastructure.workspace = true
 nightly-observability.workspace = true
+nightly-operations.workspace = true
 nightly-policy.workspace = true
 reqwest.workspace = true
 schemars.workspace = true
