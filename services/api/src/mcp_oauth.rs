@@ -59,6 +59,16 @@ fn secure(mut response: Response) -> Response {
     h.insert(header::CONTENT_SECURITY_POLICY,"default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; style-src 'unsafe-inline'".parse().unwrap());
     response
 }
+fn consent_page(html: String) -> Response {
+    let mut response = secure(Html(html).into_response());
+    // A native HTML form POST under no-referrer sends Origin: null in browsers.
+    // Send only the origin (not the callback URL with its code/state) so the
+    // consent endpoint can retain its same-origin CSRF check.
+    response
+        .headers_mut()
+        .insert(header::REFERRER_POLICY, "strict-origin".parse().unwrap());
+    response
+}
 fn reply(value: Value) -> Response {
     secure(Json(value).into_response())
 }
@@ -331,12 +341,23 @@ pub async fn entra_callback(
         lifetime,
         consent
     );
-    secure(Html(html).into_response())
+    consent_page(html)
 }
 #[derive(Deserialize)]
 pub struct Consent {
     token: String,
     decision: String,
+}
+fn consent_origin_allowed(headers: &HeaderMap, issuer: &str) -> bool {
+    let mut origins = headers.get_all(header::ORIGIN).iter();
+    match origins.next() {
+        None => true,
+        Some(origin) => origins.next().is_none() && origin.to_str().ok() == Some(issuer),
+    }
+}
+fn rejected_consent(reason: &'static str, status: StatusCode) -> Response {
+    tracing::warn!(reason, "MCP OAuth consent rejected");
+    failure(status, "invalid_request")
 }
 pub async fn consent(
     State(state): State<AppState>,
@@ -348,25 +369,27 @@ pub async fn consent(
         Ok(c) => c,
         Err(r) => return r,
     };
-    if headers
-        .get(header::ORIGIN)
-        .is_some_and(|v| v.to_str().ok() != Some(&c.issuer))
-    {
-        return failure(StatusCode::FORBIDDEN, "invalid_request");
+    if !consent_origin_allowed(&headers, &c.issuer) {
+        return rejected_consent("origin_mismatch", StatusCode::FORBIDDEN);
     }
     let Some(browser) = bound_cookie(&jar) else {
-        return bad("invalid_request");
+        return rejected_consent("browser_cookie_missing_or_invalid", StatusCode::BAD_REQUEST);
     };
     if q.token.len() != 43 || !matches!(q.decision.as_str(), "allow" | "deny") {
-        return bad("invalid_request");
+        return rejected_consent("invalid_form", StatusCode::BAD_REQUEST);
     }
     let mut flow = match mcp_oauth::take_flow(&state.pool, "consent", &q.token, &browser).await {
         Ok(Some(f)) => f,
-        Ok(None) => return bad("invalid_request"),
+        Ok(None) => {
+            return rejected_consent(
+                "flow_expired_used_or_cookie_mismatch",
+                StatusCode::BAD_REQUEST,
+            );
+        }
         Err(_) => return internal(),
     };
     if !valid_target(c, &flow.request) {
-        return bad("invalid_request");
+        return rejected_consent("client_or_redirect_mismatch", StatusCode::BAD_REQUEST);
     }
     if q.decision == "deny" {
         return redirect(c, &flow.request, "error", "access_denied");
@@ -554,6 +577,27 @@ pub async fn revoke_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn consent_page_preserves_form_origin_without_leaking_callback_query() {
+        let page = consent_page("<form method=\"post\"></form>".into());
+        assert_eq!(page.headers()[header::REFERRER_POLICY], "strict-origin");
+        assert_eq!(page.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(
+            secure(StatusCode::OK.into_response()).headers()[header::REFERRER_POLICY],
+            "no-referrer"
+        );
+        let issuer = "https://nightly.nite.tec.br";
+        let mut headers = HeaderMap::new();
+        headers.insert(header::ORIGIN, issuer.parse().unwrap());
+        assert!(consent_origin_allowed(&headers, issuer));
+        headers.insert(header::ORIGIN, "null".parse().unwrap());
+        assert!(!consent_origin_allowed(&headers, issuer));
+        headers.insert(header::ORIGIN, "https://example.org".parse().unwrap());
+        assert!(!consent_origin_allowed(&headers, issuer));
+        headers.insert(header::ORIGIN, issuer.parse().unwrap());
+        headers.append(header::ORIGIN, issuer.parse().unwrap());
+        assert!(!consent_origin_allowed(&headers, issuer));
+    }
     #[test]
     fn scope_and_pkce_are_strict() {
         assert_eq!(scope(None).as_deref(), Some(OFFLINE_SCOPE));
