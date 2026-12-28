@@ -261,3 +261,11 @@ cargo test --locked --workspace
 - A migração 0011 adiciona credenciais exclusivas do MCP com hash, expiração, rotação e revogação. A página IA Operacional mantém o chat nativo e permite gerar/copiar/revogar o token quando habilitado. Tokens são limitados aos projetos próprios/compartilhados e à cota individual, inclusive para administradores.
 - MCP desabilitado por padrão; OAuth dos clientes, escopos granulares, acesso administrativo global e ferramentas de proposta ficam para etapas posteriores. O proxy reverso existente é Nginx; cenário e roteiro de publicação documentados em `docs/architecture/2026-12-28-nightly-mcp-readonly.md`.
 - A compilação e os testes unitários de API, IA, domínio e política passaram. O teste integrado de credenciais foi compilado; a execução depende de PostgreSQL de testes, pois initdb foi bloqueado neste ambiente Windows (erro 87). Não foi acessado o Proxmox real nem alterada a produção.
+
+## Pós-MVP - OAuth MCP com Entra ID (28/12/2026)
+
+- Implementado servidor OAuth Nightly com descoberta, cliente ChatGPT pré-registrado, authorization code + PKCE S256 e login institucional Entra existente. Primeiro acesso provisiona usuário/vínculo/cota sem sessão web prévia; consentimento de leitura explícito.
+- Migração 0012 armazena fluxos descartáveis, grants com tokens hash, refresh rotativo e detecção de replay; acesso MCP de 15 minutos, conexão renovável até 30 dias. Revogação individual em IA Operacional; token manual independente.
+- Feature flag `NIGHTLY_MCP_OAUTH_ENABLED` desligada por padrão. Cliente registrado estaticamente, sem DCR/CIMD; sem ferramentas de mutação. Roteiro: `docs/architecture/2026-12-28-nightly-mcp-oauth.md`.
+- Homologação real do Entra, ChatGPT, proxy e migração pendente. Nenhum serviço online foi alterado.
+- Validação local: `cargo check --locked --offline --workspace`, 15 testes unitários (API, IA, domínio e política), exportação OpenAPI, geração dos tipos e `tsc --noEmit` concluídos; teste PostgreSQL de OAuth compilado, não executado por falta de banco local disponível.

@@ -9,6 +9,11 @@ import { api, type AiChatResponse } from "@/lib/api-client";
 function McpConnection() {
   const qc = useQueryClient();
   const status = useQuery({ queryKey: ["mcp-token"], queryFn: api.mcpTokenStatus, retry: false });
+  const oauth = useQuery({ queryKey: ["mcp-oauth-connections"], queryFn: api.mcpOAuthConnections, retry: false });
+  const revokeOAuth = useMutation({
+    mutationFn: api.revokeMcpOAuth,
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["mcp-oauth-connections"] }),
+  });
   const [secret, setSecret] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState("");
@@ -53,6 +58,23 @@ function McpConnection() {
             <code className="text-xs">/mcp</code>
             <button type="button" className="nite-btn-primary flex items-center gap-1 px-2 py-1 text-xs" onClick={() => copy(window.location.origin + "/mcp")}><Copy className="h-3 w-3" /> Copiar URL</button>
           </div>
+          {oauth.data?.enabled && <div className="space-y-2 rounded border border-[var(--nite-border-subtle)] p-3">
+            <h3 className="text-sm font-medium">ChatGPT — conexão OAuth</h3>
+            <p className="text-xs text-[var(--nite-text-muted)]">Conecte o endereço MCP no ChatGPT e entre com sua conta Microsoft. Não é necessário gerar token manual.</p>
+            {!oauth.data.connections.length && <p className="text-xs">Nenhuma conexão autorizada.</p>}
+            {oauth.data.connections.map((connection) => (
+              <div key={connection.id} className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--nite-border-subtle)] pt-2">
+                <div className="text-xs">
+                  <p>{connection.client_id}</p>
+                  <p className="text-[var(--nite-text-muted)]">Válida até {new Date(connection.expires_at).toLocaleString("pt-BR")}</p>
+                </div>
+                <button type="button" className="rounded border border-[var(--nite-border-subtle)] px-2 py-1 text-xs disabled:opacity-50" disabled={revokeOAuth.isPending} onClick={() => revokeOAuth.mutate(connection.id)}>Revogar conexão</button>
+              </div>
+            ))}
+            {revokeOAuth.isError && <p role="alert" className="text-xs">Não foi possível revogar a conexão.</p>}
+          </div>}
+          {oauth.isError && <p className="text-xs">Não foi possível consultar as conexões OAuth.</p>}
+          <h3 className="text-sm font-medium">Token manual</h3>
           <p className="text-xs">{status.data.expires_at ? "Token ativo até " + new Date(status.data.expires_at).toLocaleString("pt-BR") : "Nenhum token ativo."}</p>
           <div className="flex flex-wrap gap-2">
             <button type="button" disabled={busy} className="nite-btn-primary px-3 py-1.5 text-xs disabled:opacity-50" onClick={() => changeToken(false)}>{status.data.expires_at ? "Substituir token (revoga o anterior)" : "Gerar token de 7 dias"}</button>

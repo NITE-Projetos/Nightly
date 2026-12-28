@@ -87,12 +87,12 @@ fn origin_allowed(headers: &HeaderMap, origin: &str) -> bool {
         Some(value) => origins.next().is_none() && value.to_str().ok() == Some(origin),
     }
 }
-fn unauthorized() -> Response {
+fn unauthorized(state: &AppState) -> Response {
     (
         StatusCode::UNAUTHORIZED,
         [
-            (header::WWW_AUTHENTICATE, "Bearer realm=\"Nightly MCP\""),
-            (header::CACHE_CONTROL, "no-store"),
+            (header::WWW_AUTHENTICATE, crate::mcp_oauth::challenge(state)),
+            (header::CACHE_CONTROL, "no-store".to_owned()),
         ],
     )
         .into_response()
@@ -115,11 +115,27 @@ async fn authenticate(
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("Bearer"))
         .map(|(_, token)| token);
     let Some(token) = token.filter(|_| values.next().is_none()) else {
-        return Err(unauthorized());
+        return Err(unauthorized(state));
     };
-    match mcp::resolve(&state.pool, token, state.config.is_dev_login_enabled()).await {
+    let resolved = if token.starts_with("nite_oat_") {
+        match &state.config.mcp_oauth {
+            Some(cfg) => {
+                nightly_infrastructure::db::mcp_oauth::resolve(
+                    &state.pool,
+                    token,
+                    &cfg.client_id,
+                    &cfg.resource(),
+                )
+                .await
+            }
+            None => Ok(None),
+        }
+    } else {
+        mcp::resolve(&state.pool, token, state.config.is_dev_login_enabled()).await
+    };
+    match resolved {
         Ok(Some(auth)) => Ok(auth),
-        Ok(None) => Err(unauthorized()),
+        Ok(None) => Err(unauthorized(state)),
         Err(_) => Err(StatusCode::SERVICE_UNAVAILABLE.into_response()),
     }
 }
@@ -325,7 +341,19 @@ pub async fn handle(State(state): State<AppState>, headers: HeaderMap, body: Byt
             )
         }
         "ping" => rpc(id, json!({})),
-        "tools/list" => rpc(id, json!({"tools":tools()})),
+        "tools/list" => {
+            let mut catalog = tools();
+            if state.config.mcp_oauth.is_some()
+                && let Some(items) = catalog.as_array_mut()
+            {
+                for tool in items {
+                    let scheme = json!([{"type":"oauth2","scopes":["mcp:read","offline_access"]}]);
+                    tool["securitySchemes"] = scheme.clone();
+                    tool["_meta"] = json!({"securitySchemes":scheme});
+                }
+            }
+            rpc(id, json!({"tools":catalog}))
+        }
         "tools/call" => {
             let call: CallArgs =
                 match serde_json::from_value(msg.get("params").cloned().unwrap_or_default()) {

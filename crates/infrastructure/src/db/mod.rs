@@ -3,6 +3,7 @@ pub mod approvals;
 pub mod audit;
 pub mod auth;
 pub mod mcp;
+pub mod mcp_oauth;
 pub mod projects;
 pub mod quotas;
 pub mod resources;

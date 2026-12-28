@@ -734,3 +734,16 @@ pub struct McpTokenIssuedDto {
     pub token: String,
     pub expires_at: DateTime<Utc>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct McpOAuthConnectionDto {
+    pub id: Uuid,
+    pub client_id: String,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct McpOAuthConnectionsDto {
+    pub enabled: bool,
+    pub connections: Vec<McpOAuthConnectionDto>,
+}

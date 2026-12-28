@@ -637,6 +637,59 @@
         }
       }
     },
+    "/api/v1/mcp/oauth/connections": {
+      "get": {
+        "tags": [
+          "mcp_oauth"
+        ],
+        "operationId": "connections",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpOAuthConnectionsDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          }
+        }
+      }
+    },
+    "/api/v1/mcp/oauth/connections/{id}": {
+      "delete": {
+        "tags": [
+          "mcp_oauth"
+        ],
+        "operationId": "revoke_connection",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          }
+        }
+      }
+    },
     "/api/v1/mcp/token": {
       "get": {
         "tags": [
@@ -1984,6 +2037,50 @@
               "null"
             ],
             "format": "int32"
+          }
+        }
+      },
+      "McpOAuthConnectionDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "client_id",
+          "created_at",
+          "expires_at"
+        ],
+        "properties": {
+          "client_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "McpOAuthConnectionsDto": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "connections"
+        ],
+        "properties": {
+          "connections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/McpOAuthConnectionDto"
+            }
+          },
+          "enabled": {
+            "type": "boolean"
           }
         }
       },

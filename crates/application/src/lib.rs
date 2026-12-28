@@ -29,6 +29,22 @@ impl EntraOidcConfig {
 }
 
 #[derive(Debug, Clone)]
+pub struct McpOAuthConfig {
+    pub issuer: String,
+    pub client_id: String,
+    pub client_secret: SecretString,
+    pub redirect_uri: String,
+}
+impl McpOAuthConfig {
+    pub fn resource(&self) -> String {
+        format!("{}/mcp", self.issuer)
+    }
+    pub fn entra_callback(&self) -> String {
+        format!("{}/api/v1/mcp/oauth/entra/callback", self.issuer)
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct AppConfig {
     pub app_env: String,
     pub api_bind: SocketAddr,
@@ -37,6 +53,7 @@ pub struct AppConfig {
     pub json_logs: bool,
     pub dev_auth_bypass: bool,
     pub mcp_enabled: bool,
+    pub mcp_oauth: Option<McpOAuthConfig>,
     pub bootstrap_admin_email: String,
     pub session_ttl_hours: i64,
     pub entra: EntraOidcConfig,
@@ -149,6 +166,67 @@ impl AppConfig {
             );
         }
 
+        let mcp_enabled = env_bool("NIGHTLY_MCP_ENABLED", false);
+        let mcp_oauth = if env_bool("NIGHTLY_MCP_OAUTH_ENABLED", false) {
+            anyhow::ensure!(
+                mcp_enabled && entra.is_configured() && entra.client_secret.is_some(),
+                "MCP OAuth requires MCP and Entra credentials"
+            );
+            let origin = Url::parse(&frontend_origin)?;
+            anyhow::ensure!(
+                origin.scheme() == "https"
+                    && origin.host_str().is_some()
+                    && origin.path() == "/"
+                    && origin.query().is_none()
+                    && origin.fragment().is_none()
+                    && origin.username().is_empty()
+                    && origin.password().is_none(),
+                "MCP OAuth requires an HTTPS FRONTEND_ORIGIN"
+            );
+            let client_id =
+                env_opt("NIGHTLY_MCP_OAUTH_CLIENT_ID").context("MCP OAuth client ID required")?;
+            let secret = env_opt("NIGHTLY_MCP_OAUTH_CLIENT_SECRET")
+                .context("MCP OAuth client secret required")?;
+            let redirect_uri = env_opt("NIGHTLY_MCP_OAUTH_REDIRECT_URI")
+                .context("MCP OAuth client redirect URI required")?;
+            let redirect = Url::parse(&redirect_uri)?;
+            anyhow::ensure!(
+                redirect.scheme() == "https"
+                    && redirect.host_str() == Some("chatgpt.com")
+                    && redirect.port().is_none()
+                    && redirect.username().is_empty()
+                    && redirect.password().is_none()
+                    && redirect.fragment().is_none()
+                    && redirect.query().is_none()
+                    && (redirect.path() == "/connector_platform_oauth_redirect"
+                        || redirect
+                            .path()
+                            .strip_prefix("/connector/oauth/")
+                            .is_some_and(|s| !s.is_empty() && !s.contains('/'))),
+                "MCP OAuth requires the exact ChatGPT callback URI"
+            );
+            anyhow::ensure!(
+                client_id.len() <= 128
+                    && client_id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+                    && secret.len() >= 32
+                    && secret.len() <= 256
+                    && secret
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b)),
+                "MCP OAuth needs a URL-safe client ID and strong client secret (32+ characters)"
+            );
+            Some(McpOAuthConfig {
+                issuer: frontend_origin.trim_end_matches('/').to_owned(),
+                client_id,
+                client_secret: SecretString::from(secret),
+                redirect_uri,
+            })
+        } else {
+            None
+        };
+
         let ai = AiProvidersConfig {
             routing_mode: env_or("AI_ROUTING_MODE", "external-first"),
             ollama_base_url: env_or("OLLAMA_BASE_URL", "http://127.0.0.1:11434"),
@@ -169,7 +247,8 @@ impl AppConfig {
             database_url,
             json_logs,
             dev_auth_bypass,
-            mcp_enabled: env_bool("NIGHTLY_MCP_ENABLED", false),
+            mcp_enabled,
+            mcp_oauth,
             bootstrap_admin_email,
             session_ttl_hours,
             entra,

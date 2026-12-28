@@ -59,3 +59,7 @@ Enquanto `APP_ENV=development` em loopback (`127.0.0.1`), `NIGHTLY_DEV_AUTH_BYPA
 ## MCP externo (somente leitura)
 
 A primeira etapa de MCP utiliza os servicos operacionais compartilhados e um token individual revogavel. E desabilitada por padrao; consulte [a arquitetura e o roteiro de homologacao com Nginx](docs/architecture/2026-12-28-nightly-mcp-readonly.md).
+
+### OAuth do ChatGPT (pós-MVP)
+
+O MCP também pode ser habilitado com OAuth e Microsoft Entra ID, sem token manual nem login prévio no portal. Consulte [o fluxo OAuth e roteiro de homologação](docs/architecture/2026-12-28-nightly-mcp-oauth.md).

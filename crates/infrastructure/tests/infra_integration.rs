@@ -1417,3 +1417,218 @@ async fn mcp_token_is_hashed_downscoped_rotated_revoked_and_expires() {
     assert!(mcp::resolve(&pool, &next, false).await.unwrap().is_none());
     assert!(mcp::issue(&pool, &auth).await.is_err());
 }
+
+#[tokio::test]
+async fn mcp_oauth_codes_and_grants_are_bound_rotated_and_revocable() {
+    use nightly_domain::Role;
+    use nightly_infrastructure::db::{auth::hash_session_token, mcp_oauth as oauth};
+    let pool = setup_test_pool().await;
+    let tenant = create_test_tenant(&pool, "mcp-oauth").await;
+    let mut users = Vec::new();
+    for role in ["admin", "user"] {
+        let email = format!("oauth-{}@unijorge.com.br", Uuid::new_v4());
+        let id: Uuid = sqlx::query_scalar("INSERT INTO users (issuer,subject,email,display_name) VALUES ('test',$1,$1,$1) RETURNING id")
+            .bind(&email).fetch_one(&pool).await.unwrap();
+        sqlx::query("INSERT INTO tenant_memberships (tenant_id,user_id,role) VALUES ($1,$2,$3)")
+            .bind(tenant)
+            .bind(id)
+            .bind(role)
+            .execute(&pool)
+            .await
+            .unwrap();
+        users.push(id);
+    }
+    let client = "nightly-chatgpt";
+    let redirect = "https://chatgpt.com/connector_platform_oauth_redirect";
+    let resource = "https://nightly.nite.tec.br/mcp";
+    let browser = Uuid::new_v4().to_string();
+    let mut flow = oauth::Flow {
+        request: oauth::AuthorizationRequest {
+            client_id: client.into(),
+            redirect_uri: redirect.into(),
+            resource: resource.into(),
+            state: "state".into(),
+            challenge: "challenge".into(),
+            scope: "mcp:read offline_access".into(),
+        },
+        user_id: Some(users[0]),
+        tenant_id: Some(tenant),
+        browser_hash: Some(hash_session_token(&browser)),
+        entra_nonce: None,
+        entra_verifier: None,
+    };
+    let consent = Uuid::new_v4().to_string();
+    oauth::store_flow(&pool, "consent", &consent, &flow, 60)
+        .await
+        .unwrap();
+    assert!(
+        oauth::take_flow(&pool, "consent", &consent, "wrong")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        oauth::take_flow(&pool, "consent", &consent, &browser)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        oauth::take_flow(&pool, "consent", &consent, &browser)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    flow.browser_hash = None;
+    let code = Uuid::new_v4().to_string();
+    oauth::store_flow(&pool, "code", &code, &flow, 120)
+        .await
+        .unwrap();
+    for (c, r, audience, pkce) in [
+        ("other", redirect, resource, "challenge"),
+        (client, "wrong", resource, "challenge"),
+        (client, redirect, "wrong", "challenge"),
+        (client, redirect, resource, "wrong"),
+    ] {
+        assert!(
+            oauth::exchange(&pool, &code, c, r, audience, pkce)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    let issued = oauth::exchange(&pool, &code, client, redirect, resource, "challenge")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        oauth::exchange(&pool, &code, client, redirect, resource, "challenge")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let auth = oauth::resolve(&pool, &issued.access_token, client, resource)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(auth.user_id, users[0]);
+    assert_eq!(auth.role, Role::User);
+    assert!(
+        oauth::resolve(&pool, &issued.access_token, client, "wrong")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let hash: String = sqlx::query_scalar("SELECT access_hash FROM mcp_oauth_grants WHERE id=$1")
+        .bind(auth.session_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(hash, hash_session_token(&issued.access_token));
+    let mut other = auth.clone();
+    other.user_id = users[1];
+    assert!(oauth::connections(&pool, &other).await.unwrap().is_empty());
+    oauth::revoke(&pool, &other, auth.session_id).await.unwrap();
+    assert!(
+        oauth::resolve(&pool, &issued.access_token, client, resource)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let refresh = issued.refresh_token.unwrap();
+    let next = oauth::refresh(&pool, &refresh, client, resource)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        oauth::resolve(&pool, &issued.access_token, client, resource)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        oauth::resolve(&pool, &next.access_token, client, resource)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        oauth::refresh(&pool, &refresh, client, resource)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        oauth::resolve(&pool, &next.access_token, client, resource)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        oauth::refresh(&pool, &next.refresh_token.unwrap(), client, resource)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let code = Uuid::new_v4().to_string();
+    oauth::store_flow(&pool, "code", &code, &flow, 120)
+        .await
+        .unwrap();
+    let grant = oauth::exchange(&pool, &code, client, redirect, resource, "challenge")
+        .await
+        .unwrap()
+        .unwrap();
+    let auth = oauth::resolve(&pool, &grant.access_token, client, resource)
+        .await
+        .unwrap()
+        .unwrap();
+    sqlx::query(
+        "UPDATE mcp_oauth_grants SET access_expires_at=NOW()-INTERVAL '1 second' WHERE id=$1",
+    )
+    .bind(auth.session_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(
+        oauth::resolve(&pool, &grant.access_token, client, resource)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let grant = oauth::refresh(&pool, &grant.refresh_token.unwrap(), client, resource)
+        .await
+        .unwrap()
+        .unwrap();
+    oauth::revoke(&pool, &auth, auth.session_id).await.unwrap();
+    assert!(
+        oauth::resolve(&pool, &grant.access_token, client, resource)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let code = Uuid::new_v4().to_string();
+    oauth::store_flow(&pool, "code", &code, &flow, 120)
+        .await
+        .unwrap();
+    let grant = oauth::exchange(&pool, &code, client, redirect, resource, "challenge")
+        .await
+        .unwrap()
+        .unwrap();
+    sqlx::query("UPDATE users SET status='disabled' WHERE id=$1")
+        .bind(users[0])
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        oauth::resolve(&pool, &grant.access_token, client, resource)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        oauth::refresh(&pool, &grant.refresh_token.unwrap(), client, resource)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

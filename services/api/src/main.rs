@@ -1,4 +1,5 @@
 mod mcp;
+mod mcp_oauth;
 mod oidc;
 mod routes;
 
@@ -72,6 +73,8 @@ use utoipa::OpenApi;
         mcp::token_status,
         mcp::issue_token,
         mcp::revoke_token,
+        mcp_oauth::connections,
+        mcp_oauth::revoke_connection,
     ),
     components(schemas(
         HealthResponse,
@@ -116,6 +119,8 @@ use utoipa::OpenApi;
         AiConversationDto,
         McpTokenStatusDto,
         McpTokenIssuedDto,
+        McpOAuthConnectionDto,
+        McpOAuthConnectionsDto,
     ))
 )]
 struct ApiDoc;
@@ -220,6 +225,17 @@ async fn main() -> Result<()> {
 
     let metrics_handle_clone = metrics_handle.clone();
     let app = Router::new()
+        .route("/.well-known/oauth-protected-resource/mcp", get(mcp_oauth::protected_resource))
+        .route("/.well-known/oauth-protected-resource", get(mcp_oauth::protected_resource))
+        .route("/.well-known/oauth-authorization-server", get(mcp_oauth::metadata))
+        .route("/api/v1/mcp/oauth/authorize", get(mcp_oauth::authorize))
+        .route("/api/v1/mcp/oauth/entra/callback", get(mcp_oauth::entra_callback))
+        .route("/api/v1/mcp/oauth/consent", post(mcp_oauth::consent))
+        .route("/api/v1/mcp/oauth/token", post(mcp_oauth::token))
+        .route("/api/v1/mcp/oauth/revoke", post(mcp_oauth::revoke))
+        .route("/api/v1/mcp/oauth/connections", get(mcp_oauth::connections))
+        .route("/api/v1/mcp/oauth/connections/{id}", axum::routing::delete(mcp_oauth::revoke_connection))
+
         .route(
             "/mcp",
             post(mcp::handle).get(mcp::no_stream).delete(mcp::no_stream),
@@ -322,7 +338,9 @@ async fn main() -> Result<()> {
             StatusCode::REQUEST_TIMEOUT,
             Duration::from_secs(60),
         ))
-        .layer(TraceLayer::new_for_http())
+        .layer(TraceLayer::new_for_http().make_span_with(|request: &axum::http::Request<_>| {
+            tracing::info_span!("http_request", method = %request.method(), path = request.uri().path())
+        }))
         .layer(cors)
         .with_state(state);
 
