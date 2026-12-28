@@ -31,6 +31,8 @@ const SCOPE: &str = "mcp:read";
 const OFFLINE_SCOPE: &str = "mcp:read offline_access";
 const OAUTH_PATH: &str = "/api/v1/mcp/oauth/";
 const RESOURCE_METADATA: &str = "/.well-known/oauth-protected-resource/mcp";
+const LOGIN_TTL: i64 = 600;
+const CONSENT_TTL: i64 = 300;
 
 pub fn challenge(state: &AppState) -> String {
     match &state.config.mcp_oauth {
@@ -169,22 +171,22 @@ fn redirect(c: &McpOAuthConfig, r: &AuthorizationRequest, key: &str, value: &str
 }
 // Each authorization attempt gets its own cookie. A second ChatGPT OAuth
 // window must not overwrite the browser binding of an earlier consent page.
-fn flow_cookie_name(kind: &str, token: &str) -> String {
-    format!("nightly_mcp_{kind}_{}", hash_session_token(token))
+fn flow_cookie_name(login_state: &str) -> String {
+    format!("nightly_mcp_login_{}", hash_session_token(login_state))
 }
-fn bound_cookie(jar: &CookieJar, kind: &str, token: &str) -> Option<String> {
-    jar.get(&flow_cookie_name(kind, token))
+fn bound_cookie(jar: &CookieJar, login_state: &str) -> Option<String> {
+    jar.get(&flow_cookie_name(login_state))
         .map(|c| c.value().to_owned())
         .filter(|s| valid_challenge(s))
 }
-fn flow_cookie(kind: &str, token: &str, value: String, ttl: u64) -> Cookie<'static> {
-    Cookie::build((flow_cookie_name(kind, token), value))
+fn flow_cookie(login_state: &str, value: String) -> Cookie<'static> {
+    Cookie::build((flow_cookie_name(login_state), value))
         .path(OAUTH_PATH)
         .http_only(true)
         .secure(true)
         .same_site(SameSite::Lax)
         .max_age(
-            std::time::Duration::from_secs(ttl)
+            std::time::Duration::from_secs((LOGIN_TTL + CONSENT_TTL) as u64)
                 .try_into()
                 .expect("short OAuth cookie lifetime"),
         )
@@ -240,7 +242,7 @@ pub async fn authorize(
         entra_nonce: Some(nonce),
         entra_verifier: Some(pkce.verifier),
     };
-    if mcp_oauth::store_flow(&state.pool, "login", &entra_state, &flow, 600)
+    if mcp_oauth::store_flow(&state.pool, "login", &entra_state, &flow, LOGIN_TTL)
         .await
         .is_err()
     {
@@ -248,7 +250,7 @@ pub async fn authorize(
     }
     secure(
         (
-            jar.add(flow_cookie("login", &entra_state, browser, 600)),
+            jar.add(flow_cookie(&entra_state, browser)),
             Redirect::to(&url),
         )
             .into_response(),
@@ -279,7 +281,7 @@ pub async fn entra_callback(
     let Some(s) = q.state.filter(|s| valid_challenge(s)) else {
         return bad("invalid_request");
     };
-    let Some(browser) = bound_cookie(&jar, "login", &s) else {
+    let Some(browser) = bound_cookie(&jar, &s) else {
         tracing::warn!(
             reason = "login_cookie_missing_or_invalid",
             "MCP OAuth callback rejected"
@@ -347,11 +349,10 @@ pub async fn entra_callback(
     flow.user_id = Some(user);
     flow.tenant_id = Some(state.default_tenant_id);
     let consent = generate_opaque_token();
-    // Rotate binding after institutional login. The consent is independent of
-    // later login attempts and still requires its own HttpOnly browser cookie.
-    let consent_browser = generate_opaque_token();
-    flow.browser_hash = Some(hash_session_token(&consent_browser));
-    if mcp_oauth::store_flow(&state.pool, "consent", &consent, &flow, 300)
+    // Keep the already verified per-attempt browser binding. In particular,
+    // do not rely on a second Set-Cookie being accepted on the Entra callback.
+    // The separate one-time consent token still requires this exact cookie.
+    if mcp_oauth::store_flow(&state.pool, "consent", &consent, &flow, CONSENT_TTL)
         .await
         .is_err()
     {
@@ -366,20 +367,18 @@ pub async fn entra_callback(
         r#"<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Autorizar ChatGPT | Nightly</title>
 <style>body{{font:16px system-ui;background:#12151d;color:#e3e8ef;margin:0;display:grid;min-height:100vh;place-items:center}}main{{max-width:480px;margin:24px;padding:32px;border:1px solid #394252;border-radius:16px;background:#1a202b}}p{{line-height:1.55;color:#c3ccda}}button{{cursor:pointer;padding:12px 20px;border-radius:8px;border:1px solid #65768f;font:inherit;margin-right:8px}}.allow{{background:#3282ce;color:white;border-color:#3282ce}}</style>
 <main><h1>Conectar ChatGPT ao Nightly</h1><p>Conta institucional: <strong>{}</strong></p><p>O ChatGPT poderá consultar seus projetos, recursos, cotas, tarefas e aprovações. Nenhuma alteração na infraestrutura será permitida.</p><p>Os dados consultados poderão ser enviados ao cliente de IA. {} Você poderá revogar a conexão no Nightly.</p>
-<form method="post" action="/api/v1/mcp/oauth/consent"><input type="hidden" name="token" value="{}"><button class="allow" name="decision" value="allow">Autorizar</button><button name="decision" value="deny">Cancelar</button></form></main></html>"#,
+<form method="post" action="/api/v1/mcp/oauth/consent"><input type="hidden" name="token" value="{}"><input type="hidden" name="login_state" value="{}"><button class="allow" name="decision" value="allow">Autorizar</button><button name="decision" value="deny">Cancelar</button></form></main></html>"#,
         html_escape(&email),
         lifetime,
-        consent
+        consent,
+        s
     );
-    (
-        jar.add(flow_cookie("consent", &consent, consent_browser, 300)),
-        consent_page(html),
-    )
-        .into_response()
+    consent_page(html)
 }
 #[derive(Deserialize)]
 pub struct Consent {
     token: String,
+    login_state: String,
     decision: String,
 }
 fn consent_origin_allowed(headers: &HeaderMap, issuer: &str) -> bool {
@@ -406,11 +405,14 @@ pub async fn consent(
     if !consent_origin_allowed(&headers, &c.issuer) {
         return rejected_consent("origin_mismatch", StatusCode::FORBIDDEN);
     }
-    if !valid_challenge(&q.token) || !matches!(q.decision.as_str(), "allow" | "deny") {
+    if !valid_challenge(&q.token)
+        || !valid_challenge(&q.login_state)
+        || !matches!(q.decision.as_str(), "allow" | "deny")
+    {
         return rejected_consent("invalid_form", StatusCode::BAD_REQUEST);
     }
-    let Some(browser) = bound_cookie(&jar, "consent", &q.token) else {
-        return rejected_consent("consent_cookie_missing_or_invalid", StatusCode::BAD_REQUEST);
+    let Some(browser) = bound_cookie(&jar, &q.login_state) else {
+        return rejected_consent("login_cookie_missing_on_consent", StatusCode::BAD_REQUEST);
     };
     let mut flow = match mcp_oauth::take_flow(&state.pool, "consent", &q.token, &browser).await {
         Ok(Some(f)) => f,
@@ -426,7 +428,7 @@ pub async fn consent(
     }
     if q.decision == "deny" {
         return (
-            jar.remove(flow_cookie("consent", &q.token, String::new(), 300)),
+            jar.remove(flow_cookie(&q.login_state, String::new())),
             redirect(c, &flow.request, "error", "access_denied"),
         )
             .into_response();
@@ -439,8 +441,9 @@ pub async fn consent(
     {
         return internal();
     }
+    tracing::info!("MCP OAuth consent accepted");
     (
-        jar.remove(flow_cookie("consent", &q.token, String::new(), 300)),
+        jar.remove(flow_cookie(&q.login_state, String::new())),
         redirect(c, &flow.request, "code", &code),
     )
         .into_response()
@@ -624,29 +627,45 @@ mod tests {
         let second = generate_opaque_token();
         let first_browser = generate_opaque_token();
         let second_browser = generate_opaque_token();
-        let login = flow_cookie("login", &first, first_browser.clone(), 600);
-        let consent = flow_cookie("consent", &first, first_browser.clone(), 300);
-        let other = flow_cookie("consent", &second, second_browser.clone(), 300);
-        assert_ne!(login.name(), consent.name());
-        assert_ne!(consent.name(), other.name());
-        assert_eq!(consent.http_only(), Some(true));
-        assert_eq!(consent.secure(), Some(true));
-        assert_eq!(consent.same_site(), Some(SameSite::Lax));
-        assert_eq!(consent.max_age().unwrap().whole_seconds(), 300);
-        let jar = CookieJar::new().add(login).add(consent).add(other);
+        let login = flow_cookie(&first, first_browser.clone());
+        let other = flow_cookie(&second, second_browser.clone());
+        assert_ne!(login.name(), other.name());
+        assert_eq!(login.http_only(), Some(true));
+        assert_eq!(login.secure(), Some(true));
+        assert_eq!(login.same_site(), Some(SameSite::Lax));
         assert_eq!(
-            bound_cookie(&jar, "consent", &first),
-            Some(first_browser.clone())
+            login.max_age().unwrap().whole_seconds(),
+            LOGIN_TTL + CONSENT_TTL
         );
-        assert_eq!(
-            bound_cookie(&jar, "consent", &second),
-            Some(second_browser.clone())
+        // Exercise actual Set-Cookie serialization and a subsequent Cookie
+        // request, not just the in-memory cookie representation.
+        let response = (
+            CookieJar::new().add(login).add(other),
+            StatusCode::SEE_OTHER,
+        )
+            .into_response();
+        let sent = response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|value| value.to_str().unwrap().split(';').next().unwrap())
+            .collect::<Vec<_>>()
+            .join("; ");
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, sent.parse().unwrap());
+        let jar = CookieJar::from_headers(&headers);
+        // Both the Entra callback and the consent POST use the same selector.
+        assert_eq!(bound_cookie(&jar, &first), Some(first_browser.clone()));
+        assert_eq!(bound_cookie(&jar, &second), Some(second_browser.clone()));
+        assert_ne!(
+            hash_session_token(&first_browser),
+            hash_session_token(&second_browser)
         );
-        assert_eq!(bound_cookie(&jar, "login", &first), Some(first_browser));
-        assert!(bound_cookie(&jar, "login", &second).is_none());
-        let jar = jar.remove(flow_cookie("consent", &first, String::new(), 300));
-        assert!(bound_cookie(&jar, "consent", &first).is_none());
-        assert_eq!(bound_cookie(&jar, "consent", &second), Some(second_browser));
+        let consent_token = generate_opaque_token();
+        assert!(bound_cookie(&jar, &consent_token).is_none());
+        let jar = jar.remove(flow_cookie(&first, String::new()));
+        assert!(bound_cookie(&jar, &first).is_none());
+        assert_eq!(bound_cookie(&jar, &second), Some(second_browser));
     }
     #[test]
     fn consent_page_preserves_form_origin_without_leaking_callback_query() {
