@@ -99,7 +99,7 @@ pub async fn create_plan_task(
 ) -> Result<TaskRecord, InfraError> {
     let mut tx = pool.begin().await?;
     let approval = sqlx::query(
-        "SELECT project_id, status FROM approvals WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
+        "SELECT project_id, status, action_name FROM approvals WHERE id = $1 AND tenant_id = $2 FOR UPDATE",
     )
     .bind(approval_id)
     .bind(tenant_id)
@@ -108,6 +108,12 @@ pub async fn create_plan_task(
     .ok_or_else(|| DomainError::NotFound("aprovação não encontrada".to_string()))?;
 
     let status: String = approval.get("status");
+    if super::external_guests::is_external_action(&approval.get::<String, _>("action_name")) {
+        return Err(DomainError::Conflict(
+            "operação externa de energia não utiliza plano OpenTofu".into(),
+        )
+        .into());
+    }
     if status != "pending" {
         return Err(DomainError::Conflict(format!(
             "apenas aprovações pendentes podem gerar plan (status atual: {status})"
@@ -164,6 +170,13 @@ pub async fn approve_approval_and_create_task(
     .ok_or_else(|| DomainError::NotFound("aprovação não encontrada".to_string()))?;
 
     let current = map_approval_row(row);
+    if super::external_guests::is_external_action(&current.action_name)
+        && !super::external_guests::active_nite_admin(pool, tenant_id, decided_by).await?
+    {
+        return Err(
+            DomainError::Forbidden("aprovação externa exige administrador NITE".into()).into(),
+        );
+    }
     if current.status != "pending" {
         return Err(DomainError::Conflict(format!(
             "aprovação já está em estado '{}'",

@@ -248,13 +248,31 @@ pub(crate) fn tool(name: &str, description: &str, schema: Value) -> Value {
     json!({"name":name,"description":description,"inputSchema":schema,
         "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}})
 }
-fn tools_for(proposals: bool) -> Value {
+fn tools_for(proposals: bool, cluster: bool) -> Value {
     let mut catalog = tools();
+    if cluster {
+        catalog[0]["description"] = json!("Lista todos os projetos do tenant NITE.");
+        catalog[2]["description"] = json!(
+            "Inventario completo visivel ao Proxmox, incluindo VMs/LXCs parados e sem projeto. managed_by_nightly indica VMID vinculado ou reservado. Use offset para paginar."
+        );
+        catalog[2]["inputSchema"]["properties"]["offset"] = json!({"type":"integer","minimum":0});
+        catalog[3]["description"] = json!("Consulta a cota do tenant NITE.");
+        catalog[5]["description"] =
+            json!("Lista as tarefas do tenant NITE, inclusive operacoes em VMs/LXCs externas.");
+        catalog[6]["description"] =
+            json!("Lista as solicitacoes de aprovacao do NITE, inclusive as de recursos externos.");
+    }
     if proposals {
         catalog
             .as_array_mut()
             .unwrap()
             .extend(crate::mcp_proposals::catalog());
+        if cluster {
+            catalog
+                .as_array_mut()
+                .unwrap()
+                .extend(crate::mcp_proposals::external_catalog());
+        }
     }
     catalog
 }
@@ -262,8 +280,31 @@ fn rows<T>(rows: Vec<T>, map: impl Fn(T) -> Value) -> Value {
     let truncated = rows.len() > MAX_ROWS;
     json!({"truncated":truncated,"items":rows.into_iter().take(MAX_ROWS).map(map).collect::<Vec<_>>()})
 }
+fn cluster_inventory(
+    mut snapshot: nightly_domain::ClusterOverview,
+    managed: &std::collections::HashSet<i64>,
+    offset: usize,
+) -> Value {
+    snapshot.guests.sort_by_key(|g| g.vmid);
+    let total = snapshot.guests.len();
+    let offset = offset.min(total);
+    let items: Vec<_> = snapshot.guests.into_iter().skip(offset).take(MAX_ROWS).map(|g| json!({
+        "vmid":g.vmid,"name":g.name,"node":g.node,"type":g.resource_type,"status":g.status,
+        "managed_by_nightly":managed.contains(&g.vmid),"cpu_usage_pct":g.cpu_usage_pct,"max_cpu":g.max_cpu,
+        "memory_used_bytes":g.memory_used_bytes,"memory_total_bytes":g.memory_total_bytes,
+        "disk_total_bytes":g.disk_total_bytes,"uptime_seconds":g.uptime_seconds
+    })).collect();
+    let next = offset + items.len();
+    json!({"source_status":snapshot.status,"collected_at":snapshot.collected_at,
+        "scope":"cluster","total":total,"items":items,"truncated":next<total,
+        "next_offset":(next<total).then_some(next)})
+}
 fn task_view(t: nightly_domain::TaskRecord) -> Value {
-    json!({"id":t.id,"project_id":t.project_id,"type":t.task_type,"status":t.status,"progress_pct":t.progress_pct,"updated_at":t.updated_at})
+    let mut result = json!({"id":t.id,"project_id":t.project_id,"type":t.task_type,"status":t.status,"progress_pct":t.progress_pct,"updated_at":t.updated_at});
+    if t.task_type == "execute_approved_action" {
+        result["approval_id"] = t.payload["approval_id"].clone();
+    }
+    result
 }
 fn decode<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, InfraError> {
     serde_json::from_value(args)
@@ -287,15 +328,32 @@ async fn execute(q: &Queries<'_>, call: &CallArgs) -> Result<Value, InfraError> 
             ))
         }
         "list_live_resources" => {
+            if nightly_infrastructure::db::mcp_pair::can_access_cluster(q.auth) {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct InventoryArgs {
+                    #[serde(default)]
+                    offset: usize,
+                }
+                let args: InventoryArgs = decode(call.arguments.clone())?;
+                let snapshot = q.proxmox.get_overview().await;
+                let managed = nightly_infrastructure::db::external_guests::managed_vmids(q.pool)
+                    .await?
+                    .into_iter()
+                    .map(i64::from)
+                    .collect::<std::collections::HashSet<_>>();
+                return Ok(cluster_inventory(snapshot, &managed, args.offset));
+            }
             let _: Empty = decode(call.arguments.clone())?;
             let snapshot = q.live_snapshot().await?;
             let mut result = rows(
                 snapshot.guests,
-                |r| json!({"vmid":r.vmid,"name":r.name,"type":r.resource_type,"status":r.status,"cpu_usage_pct":r.cpu_usage_pct,"memory_used_bytes":r.memory_used_bytes,"memory_total_bytes":r.memory_total_bytes,"disk_total_bytes":r.disk_total_bytes,"uptime_seconds":r.uptime_seconds}),
+                |r| json!({"vmid":r.vmid,"name":r.name,"node":r.node,"type":r.resource_type,"status":r.status,"cpu_usage_pct":r.cpu_usage_pct,"memory_used_bytes":r.memory_used_bytes,"memory_total_bytes":r.memory_total_bytes,"disk_total_bytes":r.disk_total_bytes,"uptime_seconds":r.uptime_seconds}),
             );
             // A failed upstream query is not equivalent to an empty inventory.
             result["source_status"] = json!(snapshot.status);
             result["collected_at"] = json!(snapshot.collected_at);
+            result["scope"] = json!("projects");
             Ok(result)
         }
         "get_quota_summary" => {
@@ -315,10 +373,14 @@ async fn execute(q: &Queries<'_>, call: &CallArgs) -> Result<Value, InfraError> 
         }
         "list_approvals" => {
             let _: Empty = decode(call.arguments.clone())?;
-            Ok(rows(
-                q.approvals(None).await?,
-                |a| json!({"id":a.id,"project_id":a.project_id,"resource_id":a.resource_id,"action":a.action_name,"status":a.status,"risk_level":a.risk_level,"expires_at":a.expires_at}),
-            ))
+            Ok(rows(q.approvals(None).await?, |a| {
+                let mut result = json!({"id":a.id,"project_id":a.project_id,"resource_id":a.resource_id,"action":a.action_name,"status":a.status,"risk_level":a.risk_level,"expires_at":a.expires_at});
+                if nightly_infrastructure::db::external_guests::is_external_action(&a.action_name) {
+                    result["summary"] = json!(a.summary);
+                    result["target"] = json!({"vmid":a.normalized_params["vmid"],"node":a.normalized_params["node"],"type":a.normalized_params["resource_type"],"name":a.normalized_params["name"]});
+                }
+                result
+            }))
         }
         _ => Err(DomainError::Forbidden("ferramenta indisponivel".into()).into()),
     }
@@ -328,6 +390,7 @@ pub async fn handle(State(state): State<AppState>, headers: HeaderMap, body: Byt
         Ok(auth) => auth,
         Err(response) => return response,
     };
+    let cluster = nightly_infrastructure::db::mcp_pair::can_access_cluster(&auth);
     if body.len() > 16 * 1024 {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     }
@@ -382,7 +445,7 @@ pub async fn handle(State(state): State<AppState>, headers: HeaderMap, body: Byt
         }
         "ping" => rpc(id, json!({})),
         "tools/list" => {
-            let mut catalog = tools_for(proposals);
+            let mut catalog = tools_for(proposals, cluster);
             if state.config.mcp_oauth.is_some()
                 && !headers
                     .get(header::AUTHORIZATION)
@@ -412,7 +475,7 @@ pub async fn handle(State(state): State<AppState>, headers: HeaderMap, body: Byt
                     Ok(v) => v,
                     Err(_) => return error(id, -32602, "Invalid params"),
                 };
-            if !tools_for(proposals)
+            if !tools_for(proposals, cluster)
                 .as_array()
                 .is_some_and(|all| all.iter().any(|t| t["name"].as_str() == Some(&call.name)))
             {
@@ -560,7 +623,50 @@ mod tests {
     }
     #[test]
     fn catalog_requires_proposal_scope() {
-        assert_eq!(tools_for(false).as_array().unwrap().len(), 7);
-        assert_eq!(tools_for(true).as_array().unwrap().len(), 15);
+        assert_eq!(tools_for(false, false).as_array().unwrap().len(), 7);
+        assert_eq!(tools_for(true, false).as_array().unwrap().len(), 15);
+        assert_eq!(tools_for(false, true).as_array().unwrap().len(), 7);
+        assert_eq!(tools_for(true, true).as_array().unwrap().len(), 18);
+        for (proposals, cluster) in [(false, false), (true, false), (false, true)] {
+            assert!(
+                tools_for(proposals, cluster)
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|t| !t["name"].as_str().unwrap().ends_with("_external_guest"))
+            );
+        }
+    }
+
+    #[test]
+    fn cluster_inventory_keeps_unmanaged_and_stopped_guests_across_pages() {
+        let guests = (100..=200)
+            .rev()
+            .map(|vmid| {
+                json!({
+                    "vmid":vmid,"name":format!("guest-{vmid}"),"node":"node-1",
+                    "resource_type":if vmid%2==0 {"vm"} else {"lxc"},
+                    "status":if vmid%2==0 {"stopped"} else {"running"}
+                })
+            })
+            .collect::<Vec<_>>();
+        let snapshot: nightly_domain::ClusterOverview = serde_json::from_value(json!({
+            "status":"connected","read_only_mode":true,"configured_endpoints":[],
+            "nodes":[],"storages":[],"guests":guests,"collected_at":chrono::Utc::now()
+        }))
+        .unwrap();
+        let managed = std::collections::HashSet::from([101]);
+        let first = cluster_inventory(snapshot.clone(), &managed, 0);
+        assert_eq!(first["total"], 101);
+        assert_eq!(first["items"][0]["vmid"], 100);
+        assert_eq!(first["items"][0]["status"], "stopped");
+        assert_eq!(first["items"][0]["managed_by_nightly"], false);
+        assert_eq!(first["items"][1]["managed_by_nightly"], true);
+        assert_eq!(first["next_offset"], 100);
+        let last = cluster_inventory(snapshot, &managed, 100);
+        assert_eq!(last["items"].as_array().unwrap().len(), 1);
+        assert_eq!(last["items"][0]["vmid"], 200);
+        assert_eq!(last["truncated"], false);
+        assert!(last["next_offset"].is_null());
     }
 }

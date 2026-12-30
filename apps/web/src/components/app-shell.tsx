@@ -22,7 +22,7 @@ const NAV_ITEMS = [
   { href: "/projects", label: "Projetos", icon: FolderKanban },
   { href: "/resources", label: "Recursos", icon: Boxes },
   { href: "/quotas", label: "Cotas", icon: Gauge },
-  { href: "/ai", label: "IA Operacional", icon: Bot },
+  { href: "/ai", label: "IA", icon: Bot },
   { href: "/audit", label: "Histórico", icon: Activity },
   { href: "/admin/users", label: "Usuários", icon: Users, adminOnly: true },
 ];

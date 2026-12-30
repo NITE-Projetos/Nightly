@@ -2,6 +2,7 @@ pub mod ai;
 pub mod approvals;
 pub mod audit;
 pub mod auth;
+pub mod external_guests;
 pub mod mcp;
 pub mod mcp_oauth;
 pub mod mcp_pair;

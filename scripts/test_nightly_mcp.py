@@ -38,6 +38,29 @@ class NightlyClientTests(unittest.TestCase):
                 mcp.connect("read","Test")
         browser.assert_not_called()
 
+    def test_administrative_pairing_preserves_the_exact_authorized_scope(self):
+        for scope in ("cluster_read", "cluster_propose"):
+            with self.subTest(scope=scope):
+                start = {"device_code": "b" * 43, "user_code": "aaaaaaaa",
+                         "verification_uri_complete": mcp.ORIGIN + mcp.PAIR + "/authorize?code=" + "a" * 43}
+                result = {"status": "authorized", "access_token": "nite_pair_" + "c" * 43,
+                          "scope": scope}
+                with patch.object(mcp, "private_directory"), patch.object(mcp, "post", side_effect=[
+                    (200, start), (200, result)
+                ]) as post, patch.object(mcp.webbrowser, "open"), patch.object(mcp.time, "sleep"), patch.object(mcp, "save_credential") as save, contextlib.redirect_stdout(io.StringIO()):
+                    mcp.connect(scope, "Test")
+                self.assertEqual(post.call_args_list[0].args[1]["scope"], scope)
+                self.assertEqual(save.call_args.args[0]["scope"], scope)
+
+                # Do not silently accept an escalated (or downgraded) scope.
+                result["scope"] = "propose"
+                with patch.object(mcp, "private_directory"), patch.object(mcp, "post", side_effect=[
+                    (200, start), (200, result)
+                ]), patch.object(mcp.webbrowser, "open"), patch.object(mcp.time, "sleep"), patch.object(mcp, "save_credential") as save, contextlib.redirect_stdout(io.StringIO()):
+                    with self.assertRaises(mcp.NightlyError):
+                        mcp.connect(scope, "Test")
+                save.assert_not_called()
+
     def test_status_does_not_print_token(self):
         token = "nite_pair_"+"c"*43
         out=io.StringIO()

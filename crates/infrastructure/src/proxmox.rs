@@ -248,6 +248,37 @@ impl ProxmoxReadOnlyClient {
         overview
     }
 
+    /// Resolve a precise external guest using current inventory/config, not user-supplied metadata.
+    pub async fn external_guest_target(
+        &self,
+        node: &str,
+        kind: &str,
+        vmid: i32,
+    ) -> Result<crate::proxmox_lifecycle::ExternalGuestTarget, InfraError> {
+        use crate::proxmox_lifecycle::ExternalGuestTarget;
+        let path = ExternalGuestTarget::config_path(node, kind, vmid)?;
+        let overview = self.refresh().await;
+        if !matches!(overview.status, ClusterConnectionStatus::Connected) {
+            return Err(
+                nightly_domain::DomainError::Conflict("cluster indisponível".into()).into(),
+            );
+        }
+        let guest = overview
+            .guests
+            .iter()
+            .find(|g| g.node == node && g.resource_type == kind && g.vmid == i64::from(vmid))
+            .ok_or_else(|| {
+                nightly_domain::DomainError::NotFound("guest indisponível no nó informado".into())
+            })?;
+        let base = overview
+            .active_endpoint
+            .as_deref()
+            .and_then(|s| self.config.urls.iter().find(|u| u.as_str() == s))
+            .ok_or_else(|| nightly_domain::DomainError::Conflict("endpoint indisponível".into()))?;
+        let config: PveEnvelope<serde_json::Value> = self.get_json(base, &path).await?;
+        ExternalGuestTarget::from_config(node, kind, vmid, &guest.name, &config.data)
+    }
+
     async fn fetch_uncached(&self) -> ClusterOverview {
         let endpoints = self.configured_endpoints();
         if !self.config.is_token_configured() {

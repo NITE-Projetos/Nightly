@@ -386,6 +386,13 @@ pub async fn set_tenant_user_role(
             .into());
         }
     }
+    if new_role == Role::User {
+        // Never reactivate an old administrative grant on a later promotion.
+        sqlx::query("DELETE FROM mcp_pair_grants WHERE tenant_id=$1 AND user_id=$2 AND scope IN ('cluster_read','cluster_propose')")
+            .bind(tenant_id).bind(user_id).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM mcp_pair_requests WHERE tenant_id=$1 AND user_id=$2 AND scope IN ('cluster_read','cluster_propose')")
+            .bind(tenant_id).bind(user_id).execute(&mut *tx).await?;
+    }
     sqlx::query("UPDATE tenant_memberships SET role=$3 WHERE tenant_id=$1 AND user_id=$2")
         .bind(tenant_id)
         .bind(user_id)

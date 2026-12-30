@@ -264,6 +264,9 @@ mod tests {
             "propose_restart_resource",
             "propose_resize_resource",
             "propose_delete_resource",
+            "propose_start_external_guest",
+            "propose_shutdown_external_guest",
+            "propose_restart_external_guest",
         ] {
             let response = response_json(dispatch(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":{}}}), no_status).await).await;
             assert_eq!(response["error"]["code"], -32602, "{name}");

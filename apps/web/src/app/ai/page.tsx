@@ -1,107 +1,44 @@
 "use client";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bot, Send, ShieldCheck, Plug, Copy } from "lucide-react";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { Bot, Send, ShieldCheck, Plug } from "lucide-react";
 import { useState } from "react";
 import { AppShell } from "@/components/app-shell";
 import { api, type AiChatResponse } from "@/lib/api-client";
 
 function McpConnection() {
-  const qc = useQueryClient();
-  const status = useQuery({ queryKey: ["mcp-token"], queryFn: api.mcpTokenStatus, retry: false });
-  const oauth = useQuery({ queryKey: ["mcp-oauth-connections"], queryFn: api.mcpOAuthConnections, retry: false });
-  const revokeOAuth = useMutation({
-    mutationFn: api.revokeMcpOAuth,
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["mcp-oauth-connections"] }),
-  });
-  const [secret, setSecret] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [feedback, setFeedback] = useState("");
-  async function changeToken(revoke: boolean, proposals = false) {
-    if (busy) return;
-    if (proposals && !window.confirm("O novo token substitui o anterior e permite solicitar alterações nos seus projetos. Toda execução ainda exige aprovação humana no Nightly. Continuar?")) return;
-    setBusy(true);
-    setSecret(null);
-    setFeedback("");
-    try {
-      if (revoke) {
-        await api.revokeMcpToken();
-        setFeedback("Token revogado.");
-      } else {
-        const result = await (proposals ? api.issueMcpProposalToken() : api.issueMcpToken());
-        setSecret(result.token);
-      }
-      await qc.invalidateQueries({ queryKey: ["mcp-token"] });
-    } catch {
-      setFeedback("Não foi possível atualizar a conexão. Verifique sua sessão e tente novamente.");
-    } finally {
-      setBusy(false);
-    }
-  }
-  async function copy(value: string) {
-    try { await navigator.clipboard.writeText(value); setFeedback("Copiado."); }
-    catch { setFeedback("Não foi possível copiar automaticamente."); }
-  }
+  const status = useQuery({ queryKey: ["mcp-pair-status"], queryFn: api.mcpPairStatus, retry: false });
   return (
     <section className="nite-card mb-4 space-y-3 p-4">
       <div className="flex items-center gap-2">
         <Plug className="h-4 w-4 text-[var(--nite-brand-accent)]" />
-        <h2 className="font-medium">Conectar IA externa (MCP)</h2>
+        <h2 className="font-medium">Conexão guiada para IA externa</h2>
       </div>
       <p className="text-xs text-[var(--nite-text-muted)]">
-        A conexão tem acesso apenas aos seus projetos e à sua cota individual, inclusive para administradores. Alterações exigem token específico e aprovação humana no portal.
+        Baixe o Superguia e entregue à sua IA. Ela configura o MCP local; você autoriza a conexão no navegador com sua conta institucional.
       </p>
       {status.isPending ? <p className="text-xs">Consultando disponibilidade...</p> :
-        status.isError ? <p className="text-xs">Não foi possível consultar o MCP.</p> :
-        !status.data?.enabled ? <p className="text-xs">Integração MCP desabilitada neste ambiente.</p> : (
-        <>
-          <div className="flex flex-wrap items-center gap-2">
-            <code className="text-xs">/mcp</code>
-            <button type="button" className="nite-btn-primary flex items-center gap-1 px-2 py-1 text-xs" onClick={() => copy(window.location.origin + "/mcp")}><Copy className="h-3 w-3" /> Copiar URL</button>
-          </div>
-          {status.data.pairing_enabled && <div className="space-y-2 rounded border border-[var(--nite-border-subtle)] p-3">
-            <h3 className="text-sm font-medium">Conexão guiada para IA local</h3>
-            <p className="text-xs text-[var(--nite-text-muted)]">Entregue o guia à sua IA. Ela configura o MCP local e abre o Nightly para você autorizar com a sessão já existente, sem copiar tokens.</p>
+        status.isError ? <p className="text-xs">Não foi possível consultar a conexão.</p> :
+        !status.data?.enabled ? <p className="text-xs">Conexão guiada indisponível neste ambiente.</p> : (
+          <>
+            <div className="rounded border border-[var(--nite-border-subtle)] p-3 text-xs">
+              <p className="font-medium">{status.data.cluster_access ? "Acesso administrativo disponível" : "Acesso aos projetos autorizados"}</p>
+              <p className="mt-1 text-[var(--nite-text-muted)]">
+                {status.data.cluster_access
+                  ? "Você pode autorizar a leitura de todo o datacenter, incluindo VMs e containers sem projeto, com o escopo cluster_read."
+                  : "A leitura fica restrita aos seus projetos próprios e compartilhados."}
+                {status.data.proposals_enabled && (status.data.cluster_access
+                  ? " Para propor operações de energia, autorize cluster_propose."
+                  : " Você também pode autorizar propostas nos seus projetos.")}
+                {status.data.proposals_enabled ? " Toda alteração exige sua aprovação no portal." : " Propostas de alteração estão desabilitadas neste ambiente."}
+              </p>
+            </div>
             <div className="flex flex-wrap gap-2">
-              <a className="nite-btn-primary px-3 py-1.5 text-xs" href="/api/v1/mcp/pair/guide" download>Baixar guia Markdown</a>
-              <a className="rounded border border-[var(--nite-border-subtle)] px-3 py-1.5 text-xs" href="/api/v1/mcp/pair/connections">Gerenciar conexões pareadas</a>
+              <a className="nite-btn-primary px-3 py-1.5 text-xs" href="/api/v1/mcp/pair/guide" download>Baixar Superguia (.md)</a>
+              <a className="rounded border border-[var(--nite-border-subtle)] px-3 py-1.5 text-xs" href="/api/v1/mcp/pair/connections">Gerenciar conexões</a>
             </div>
-          </div>}
-          {oauth.data?.enabled && <div className="space-y-2 rounded border border-[var(--nite-border-subtle)] p-3">
-            <h3 className="text-sm font-medium">ChatGPT — conexão OAuth</h3>
-            <p className="text-xs text-[var(--nite-text-muted)]">Conecte o endereço MCP no ChatGPT e entre com sua conta Microsoft. Não é necessário gerar token manual.</p>
-            {!oauth.data.connections.length && <p className="text-xs">Nenhuma conexão autorizada.</p>}
-            {oauth.data.connections.map((connection) => (
-              <div key={connection.id} className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--nite-border-subtle)] pt-2">
-                <div className="text-xs">
-                  <p>{connection.client_id}</p>
-                  <p className="text-[var(--nite-text-muted)]">Válida até {new Date(connection.expires_at).toLocaleString("pt-BR")}</p>
-                </div>
-                <button type="button" className="rounded border border-[var(--nite-border-subtle)] px-2 py-1 text-xs disabled:opacity-50" disabled={revokeOAuth.isPending} onClick={() => revokeOAuth.mutate(connection.id)}>Revogar conexão</button>
-              </div>
-            ))}
-            {revokeOAuth.isError && <p role="alert" className="text-xs">Não foi possível revogar a conexão.</p>}
-          </div>}
-          {oauth.isError && <p className="text-xs">Não foi possível consultar as conexões OAuth.</p>}
-          <h3 className="text-sm font-medium">Token manual</h3>
-          <p className="text-xs">{status.data.expires_at ? "Token ativo até " + new Date(status.data.expires_at).toLocaleString("pt-BR") : "Nenhum token ativo."}</p>
-          {status.data.expires_at && <p className="text-xs">Permissão: {status.data.scope === "propose" && status.data.proposals_enabled ? "Leitura e propostas" : "Somente leitura"}</p>}
-          <div className="flex flex-wrap gap-2">
-            <button type="button" disabled={busy} className="nite-btn-primary px-3 py-1.5 text-xs disabled:opacity-50" onClick={() => changeToken(false)}>{status.data.expires_at ? "Substituir por token de leitura" : "Gerar token de leitura (7 dias)"}</button>
-            {status.data.proposals_enabled && <button type="button" disabled={busy} className="rounded border border-[var(--nite-border-subtle)] px-3 py-1.5 text-xs disabled:opacity-50" onClick={() => changeToken(false, true)}>Gerar token com propostas (7 dias)</button>}
-            {status.data.expires_at && <button type="button" disabled={busy} className="rounded border border-[var(--nite-border-subtle)] px-3 py-1.5 text-xs disabled:opacity-50" onClick={() => changeToken(true)}>Revogar</button>}
-          </div>
-          {secret && <div className="space-y-2 rounded border border-[var(--nite-border-subtle)] p-3">
-            <p className="text-xs">Copie agora; o token não será exibido novamente. Configure o cabeçalho Authorization: Bearer no cliente compatível.</p>
-            <input readOnly value={secret} className="w-full rounded bg-black/30 p-2 font-mono text-xs" aria-label="Token MCP" />
-            <div className="flex gap-2">
-              <button type="button" className="nite-btn-primary px-2 py-1 text-xs" onClick={() => copy(secret)}>Copiar token</button>
-              <button type="button" className="text-xs" onClick={() => setSecret(null)}>Ocultar</button>
-            </div>
-          </div>}
-        </>
-      )}
-      {feedback && <p role="status" className="text-xs">{feedback}</p>}
+          </>
+        )}
     </section>
   );
 }
@@ -151,7 +88,7 @@ export default function AiPage() {
           <p className="font-mono text-xs uppercase tracking-widest text-[var(--nite-brand-accent)]">
             Assistente Híbrido · Propostas com Aprovação Humana
           </p>
-          <h1 className="nite-metal-text font-heading text-3xl font-bold">IA Operacional</h1>
+          <h1 className="nite-metal-text font-heading text-3xl font-bold">IA</h1>
         </div>
         <div className="flex items-center gap-2">
           <span className="flex items-center gap-1 rounded border border-[var(--nite-status-done)]/30 bg-[var(--nite-status-done)]/10 px-2.5 py-1 font-mono text-[11px] text-[var(--nite-status-done)]">

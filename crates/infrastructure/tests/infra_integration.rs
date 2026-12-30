@@ -1642,6 +1642,306 @@ async fn mcp_pairing_requires_browser_approval_is_one_time_and_isolated() {
 }
 
 #[tokio::test]
+async fn cluster_pairing_requires_explicit_admin_consent_and_external_approval() {
+    use nightly_domain::Role;
+    use nightly_infrastructure::{
+        db::{
+            approvals,
+            auth::{create_session, resolve_session, set_tenant_user_role},
+            external_guests as external, mcp_pair as pair,
+        },
+        proxmox_lifecycle::ExternalGuestTarget,
+    };
+    let pool = setup_test_pool().await;
+    let tenant = db::ensure_bootstrap_state(&pool).await.unwrap();
+    let mut accounts = Vec::new();
+    // Two admins permit demotion without violating last-admin protection.
+    for role in ["admin", "admin", "user"] {
+        let email = format!("cluster-test-{}@unijorge.com.br", Uuid::new_v4());
+        let user:Uuid=sqlx::query_scalar("INSERT INTO users (issuer,subject,email,display_name) VALUES ('test',$1,$1,$1) RETURNING id")
+            .bind(email).fetch_one(&pool).await.unwrap();
+        sqlx::query("INSERT INTO tenant_memberships (tenant_id,user_id,role) VALUES ($1,$2,$3)")
+            .bind(tenant)
+            .bind(user)
+            .bind(role)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let session = create_session(&pool, user, tenant, 1, None, None)
+            .await
+            .unwrap();
+        accounts.push(
+            resolve_session(&pool, &session.raw_token, false)
+                .await
+                .unwrap()
+                .unwrap(),
+        );
+    }
+    let admin = &accounts[0];
+    let approver = &accounts[1];
+    let student = &accounts[2];
+    let request = pair::start(&pool, "Cluster AI", "cluster_propose")
+        .await
+        .unwrap();
+    assert!(
+        !pair::approve(&pool, &request.browser_code, student, true)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !pair::approve(&pool, &request.browser_code, admin, false)
+            .await
+            .unwrap()
+    );
+    assert!(
+        pair::approve(&pool, &request.browser_code, admin, true)
+            .await
+            .unwrap()
+    );
+    let pair::Poll::Issued { token, .. } = pair::poll(&pool, &request.device_code, false, true)
+        .await
+        .unwrap()
+    else {
+        panic!("no cluster grant")
+    };
+    let (auth, proposals) = pair::resolve(&pool, &token, false).await.unwrap().unwrap();
+    assert!(proposals && pair::can_access_cluster(&auth));
+    let read_request = pair::start(&pool, "Cluster read AI", "cluster_read")
+        .await
+        .unwrap();
+    assert!(
+        !pair::approve(&pool, &read_request.browser_code, student, false)
+            .await
+            .unwrap()
+    );
+    assert!(
+        pair::approve(&pool, &read_request.browser_code, admin, false)
+            .await
+            .unwrap()
+    );
+    let pair::Poll::Issued {
+        token: read_token, ..
+    } = pair::poll(&pool, &read_request.device_code, false, false)
+        .await
+        .unwrap()
+    else {
+        panic!("no cluster read grant")
+    };
+    let (read_auth, read_proposals) = pair::resolve(&pool, &read_token, false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(pair::can_access_cluster(&read_auth) && !read_proposals);
+    let ordinary = pair::start(&pool, "Ordinary AI", "read").await.unwrap();
+    assert!(
+        pair::approve(&pool, &ordinary.browser_code, admin, true)
+            .await
+            .unwrap()
+    );
+    let pair::Poll::Issued {
+        token: ordinary_token,
+        ..
+    } = pair::poll(&pool, &ordinary.device_code, false, true)
+        .await
+        .unwrap()
+    else {
+        panic!("no ordinary grant")
+    };
+    let ordinary_auth = pair::resolve(&pool, &ordinary_token, false)
+        .await
+        .unwrap()
+        .unwrap()
+        .0;
+    assert_eq!(ordinary_auth.role, Role::User);
+
+    let target = ExternalGuestTarget {
+        vmid: 800_000 + (Uuid::new_v4().as_u128() % 100_000) as i32,
+        node: "test-node".into(),
+        resource_type: "vm".into(),
+        name: "test-guest".into(),
+        digest: "a".repeat(40),
+    };
+    assert!(
+        external::propose(&pool, &ordinary_auth, external::START, &target)
+            .await
+            .is_err()
+    );
+    assert!(
+        external::propose(&pool, student, external::START, &target)
+            .await
+            .is_err()
+    );
+    let pending = external::propose(&pool, &auth, external::START, &target)
+        .await
+        .unwrap();
+    assert_eq!(pending.status, "pending");
+    assert!(
+        pending.project_id.is_none()
+            && pending.resource_id.is_none()
+            && pending.reservation_id.is_none()
+    );
+    assert!(
+        external::propose(&pool, &auth, external::RESTART, &target)
+            .await
+            .is_err()
+    );
+    assert!(
+        approvals::create_plan_task(&pool, tenant, pending.id, approver.user_id)
+            .await
+            .is_err()
+    );
+    assert!(
+        approvals::approve_approval_and_create_task(
+            &pool,
+            tenant,
+            pending.id,
+            student.user_id,
+            None,
+            None
+        )
+        .await
+        .is_err()
+    );
+    let (_, task) = approvals::approve_approval_and_create_task(
+        &pool,
+        tenant,
+        pending.id,
+        approver.user_id,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(task.status, "queued");
+    assert!(task.project_id.is_none());
+    // Role revocation also removes cluster grants, without expanding/reviving them.
+    set_tenant_user_role(
+        &pool,
+        tenant,
+        admin.user_id,
+        Role::User,
+        "",
+        approver.user_id,
+    )
+    .await
+    .unwrap();
+    assert!(pair::resolve(&pool, &token, false).await.unwrap().is_none());
+    assert!(
+        pair::resolve(&pool, &read_token, false)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        pair::resolve(&pool, &ordinary_token, false)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    set_tenant_user_role(
+        &pool,
+        tenant,
+        admin.user_id,
+        Role::Admin,
+        "",
+        approver.user_id,
+    )
+    .await
+    .unwrap();
+    assert!(pair::resolve(&pool, &token, false).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn external_guest_power_rechecks_identity_against_mock_proxmox() {
+    use axum::routing::post;
+    use nightly_infrastructure::{ProxmoxProvisionClient, ProxmoxProvisionConfig};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+    let changed = Arc::new(AtomicBool::new(false));
+    let posts = Arc::new(AtomicUsize::new(0));
+    let changed_clone = changed.clone();
+    let posts_clone = posts.clone();
+    let mock=Router::new()
+        .route("/api2/json/version",get(|| async {Json(serde_json::json!({"data":{"version":"9.0"}}))}))
+        .route("/api2/json/cluster/status",get(|| async {Json(serde_json::json!({"data":[{"type":"cluster","name":"test","quorate":1},{"type":"node","name":"node-1","online":1}]}))}))
+        .route("/api2/json/cluster/resources",get(|| async {Json(serde_json::json!({"data":[{"type":"qemu","vmid":500,"name":"external-vm","node":"node-1","status":"stopped"},{"type":"lxc","vmid":501,"name":"external-lxc","node":"node-1","status":"running"}]}))}))
+        .route("/api2/json/nodes/node-1/qemu/500/config",get(move || {
+            let changed=changed_clone.clone();
+            async move {Json(serde_json::json!({"data":{"name":"external-vm","digest":if changed.load(Ordering::SeqCst) {"b".repeat(40)} else {"a".repeat(40)}}}))}
+        }))
+        .route("/api2/json/nodes/node-1/qemu/500/status/start",post(move || {
+            let posts=posts_clone.clone();
+            async move {posts.fetch_add(1,Ordering::SeqCst);Json(serde_json::json!({"data":"UPID:mock"}))}
+        }));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let endpoint = format!("http://{addr}");
+    let read = ProxmoxReadOnlyClient::new(ProxmoxConfig {
+        urls: vec![Url::parse(&endpoint).unwrap()],
+        api_token_id: Some("test@pve!ro".into()),
+        api_token_secret: Some(SecretString::from("mock".to_string())),
+        ca_cert_path: None,
+        insecure_skip_tls_verify: false,
+        timeout: Duration::from_secs(3),
+        app_env: "development".into(),
+    })
+    .unwrap();
+    let write = ProxmoxProvisionClient::new(
+        ProxmoxProvisionConfig::with_token_for_endpoint(
+            &endpoint,
+            "test@pve!write",
+            "mock",
+            Duration::from_secs(3),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let overview = read.refresh().await;
+    assert!(
+        matches!(overview.status, ClusterConnectionStatus::Connected),
+        "{:?}",
+        overview.message
+    );
+    assert_eq!(overview.guests.len(), 2);
+    assert!(
+        overview
+            .guests
+            .iter()
+            .any(|g| g.resource_type == "vm" && g.status == "stopped")
+    );
+    let target = read
+        .external_guest_target("node-1", "vm", 500)
+        .await
+        .unwrap();
+    assert_eq!(posts.load(Ordering::SeqCst), 0);
+    assert!(
+        read.external_guest_target("other-node", "vm", 500)
+            .await
+            .is_err()
+    );
+    changed.store(true, Ordering::SeqCst);
+    assert!(
+        write
+            .external_guest_power_action(&target, "start")
+            .await
+            .is_err()
+    );
+    assert_eq!(posts.load(Ordering::SeqCst), 0);
+    changed.store(false, Ordering::SeqCst);
+    assert!(
+        write
+            .external_guest_power_action(&target, "start")
+            .await
+            .is_ok()
+    );
+    assert_eq!(posts.load(Ordering::SeqCst), 1);
+    server.abort();
+}
+
+#[tokio::test]
 async fn mcp_oauth_codes_and_grants_are_bound_rotated_and_revocable() {
     use nightly_domain::Role;
     use nightly_infrastructure::db::{auth::hash_session_token, mcp_oauth as oauth};

@@ -80,6 +80,29 @@ pub fn catalog() -> Vec<Value> {
     items
 }
 
+pub fn external_catalog() -> Vec<Value> {
+    let args = json!({"type":"object","additionalProperties":false,
+        "properties":{"vmid":{"type":"integer","minimum":100},"node":{"type":"string"},
+            "resource_type":{"type":"string","enum":["vm","lxc"]}},
+        "required":["vmid","node","resource_type"]});
+    [
+        ("propose_start_external_guest", "Ligar", false),
+        ("propose_shutdown_external_guest", "Desligar", true),
+        ("propose_restart_external_guest", "Reiniciar", true),
+    ].into_iter().map(|(name,label,destructive)| json!({
+        "name":name,"description":format!("{label} uma VM/LXC existente fora dos projetos. Somente para administrador NITE; cria proposta pendente, sem executar. Use VMID, tipo e nó de list_live_resources."),
+        "inputSchema":args.clone(),"annotations":{"readOnlyHint":false,"destructiveHint":destructive,"idempotentHint":false,"openWorldHint":false}
+    })).collect()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExternalArgs {
+    vmid: i32,
+    node: String,
+    resource_type: String,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Empty {}
@@ -135,6 +158,29 @@ pub async fn execute(
     // Defense in depth: caller checks the token scope; this checks the feature flag.
     if !state.config.mcp_proposals_enabled {
         return Err(DomainError::Forbidden("propostas MCP desabilitadas".into()).into());
+    }
+    if let Some(action) = name
+        .strip_prefix("propose_")
+        .filter(|s| nightly_infrastructure::db::external_guests::is_external_action(s))
+    {
+        if !nightly_infrastructure::db::mcp_pair::can_access_cluster(auth) {
+            return Err(DomainError::Forbidden("acesso administrativo necessário".into()).into());
+        }
+        let a: ExternalArgs = decode(args)?;
+        let target = state
+            .proxmox
+            .external_guest_target(&a.node, &a.resource_type, a.vmid)
+            .await?;
+        let approval = nightly_infrastructure::db::external_guests::propose(
+            &state.pool,
+            auth,
+            action,
+            &target,
+        )
+        .await?;
+        let mut response = approval_view(approval);
+        response["target"] = json!({"vmid":target.vmid,"node":target.node,"type":target.resource_type,"name":target.name});
+        return Ok(response);
     }
     if name == "list_provisioning_options" {
         let _: Empty = decode(args)?;

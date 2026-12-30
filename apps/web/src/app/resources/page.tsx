@@ -43,6 +43,9 @@ const ACTION_LABELS: Record<string, string> = {
   restart_resource: "Reiniciar recurso",
   resize_resource: "Redimensionar recurso",
   delete_resource: "Excluir recurso",
+  start_external_guest: "Iniciar recurso externo",
+  shutdown_external_guest: "Desligar recurso externo",
+  restart_external_guest: "Reiniciar recurso externo",
 };
 
 const STATE_META: Record<string, { label: string; dot: string; badge: string }> = {
@@ -76,7 +79,7 @@ const PLAN_REQUIRED_ACTIONS = new Set([
 ]);
 
 function isPowerAction(action: string): boolean {
-  return ["start_resource", "shutdown_resource", "restart_resource"].includes(action);
+  return ["start_resource", "shutdown_resource", "restart_resource", "start_external_guest", "shutdown_external_guest", "restart_external_guest"].includes(action);
 }
 
 function cleanIp(raw?: string | null): string | null {
@@ -901,6 +904,18 @@ export default function ResourcesPage() {
         </div>
       )}
 
+      {!!approvalsQuery.data?.some(a => a.status === "pending" && ["start_external_guest", "shutdown_external_guest", "restart_external_guest"].includes(a.action_name)) && (
+        <section className="nite-card mb-5 space-y-3 p-4">
+          <h2 className="font-medium">Propostas para recursos fora de projetos</h2>
+          <p className="text-xs text-[var(--nite-text-muted)]">Revise o alvo e o impacto antes de aprovar. Desligar serviços de infraestrutura pode interromper o Nightly e outras aplicações.</p>
+          {approvalsQuery.data.filter(a => a.status === "pending" && ["start_external_guest", "shutdown_external_guest", "restart_external_guest"].includes(a.action_name)).map(a => (
+            <div key={a.id} className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--nite-border-subtle)] pt-3">
+              <div className="text-sm"><p>{a.summary}</p><p className="text-xs text-[var(--nite-text-muted)]">Expira em {new Date(a.expires_at).toLocaleString("pt-BR")}</p></div>
+              <button type="button" className="nite-btn-primary px-3 py-1.5 text-xs" onClick={() => openExternalPendingModal(a)}>Revisar proposta</button>
+            </div>
+          ))}
+        </section>
+      )}
       {/* KPI Strip */}
       <section className="mb-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <div className="nite-card px-4 py-3.5">

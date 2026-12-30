@@ -9,6 +9,18 @@ use uuid::Uuid;
 
 pub const PREFIX: &str = "nite_pair_";
 
+pub fn cluster_scope(scope: &str) -> bool {
+    matches!(scope, "cluster_read" | "cluster_propose")
+}
+
+pub fn proposal_scope(scope: &str) -> bool {
+    matches!(scope, "propose" | "cluster_propose")
+}
+
+pub fn can_access_cluster(auth: &AuthContext) -> bool {
+    auth.role == Role::Admin && auth.tenant_slug == "nite"
+}
+
 pub fn valid_code(code: &str) -> bool {
     code.len() == 43
         && code
@@ -116,11 +128,12 @@ pub async fn approve(
     let changed = sqlx::query(
         "UPDATE mcp_pair_requests r SET user_id=$2,tenant_id=$3,session_id=$4,approved_at=NOW()
         WHERE browser_hash=$1 AND expires_at>NOW() AND approved_at IS NULL
-          AND (scope='read' OR $5)
+          AND (scope IN ('read','cluster_read') OR $5)
           AND EXISTS (SELECT 1 FROM sessions s JOIN users u ON u.id=s.user_id AND u.status='active'
             JOIN tenants t ON t.id=s.active_tenant_id AND t.status='active'
             JOIN tenant_memberships m ON m.tenant_id=t.id AND m.user_id=u.id
-            WHERE s.id=$4 AND s.user_id=$2 AND s.active_tenant_id=$3 AND s.expires_at>NOW())",
+            WHERE s.id=$4 AND s.user_id=$2 AND s.active_tenant_id=$3 AND s.expires_at>NOW()
+              AND (r.scope NOT IN ('cluster_read','cluster_propose') OR (m.role='admin' AND t.slug='nite')))",
     )
     .bind(hash_session_token(code))
     .bind(auth.user_id)
@@ -184,17 +197,19 @@ pub async fn poll(
         JOIN tenants t ON t.id=s.active_tenant_id AND t.status='active'
         JOIN tenant_memberships m ON m.tenant_id=t.id AND m.user_id=u.id
         WHERE s.id=$1 AND s.user_id=$2 AND s.active_tenant_id=$3 AND s.expires_at>NOW()
-          AND ($4 OR u.issuer<>'nightly-dev-local') FOR UPDATE OF u",
+          AND ($4 OR u.issuer<>'nightly-dev-local')
+          AND (NOT $5 OR (m.role='admin' AND t.slug='nite')) FOR UPDATE OF u,m",
     )
     .bind(session)
     .bind(user)
     .bind(tenant)
     .bind(allow_dev)
+    .bind(cluster_scope(&scope))
     .fetch_optional(&mut *tx)
     .await?;
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mcp_pair_grants WHERE user_id=$1 AND tenant_id=$2 AND expires_at>NOW()")
         .bind(user).bind(tenant).fetch_one(&mut *tx).await?;
-    if active.is_none() || (scope == "propose" && !allow_proposals) || count >= 10 {
+    if active.is_none() || (proposal_scope(&scope) && !allow_proposals) || count >= 10 {
         sqlx::query("DELETE FROM mcp_pair_requests WHERE id=$1")
             .bind(id)
             .execute(&mut *tx)
@@ -283,7 +298,8 @@ pub async fn resolve(
         FROM mcp_pair_grants c JOIN users u ON u.id=c.user_id AND u.status='active'
         JOIN tenants t ON t.id=c.tenant_id AND t.status='active'
         JOIN tenant_memberships m ON m.tenant_id=t.id AND m.user_id=u.id
-        WHERE c.token_hash=$1 AND c.expires_at>NOW() AND ($2 OR u.issuer<>'nightly-dev-local')",
+        WHERE c.token_hash=$1 AND c.expires_at>NOW() AND ($2 OR u.issuer<>'nightly-dev-local')
+          AND (c.scope NOT IN ('cluster_read','cluster_propose') OR (m.role='admin' AND t.slug='nite'))",
     )
     .bind(hash_session_token(token))
     .bind(allow_dev)
@@ -298,11 +314,15 @@ pub async fn resolve(
                 tenant_id: r.get("tenant_id"),
                 tenant_slug: r.get("tenant_slug"),
                 tenant_name: r.get("tenant_name"),
-                role: Role::User,
+                role: if cluster_scope(&r.get::<String, _>("scope")) {
+                    Role::Admin
+                } else {
+                    Role::User
+                },
                 session_id: r.get("id"),
                 csrf_token: String::new(),
             },
-            r.get::<String, _>("scope") == "propose",
+            proposal_scope(&r.get::<String, _>("scope")),
         )
     }))
 }

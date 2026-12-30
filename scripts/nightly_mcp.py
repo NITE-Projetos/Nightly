@@ -158,8 +158,11 @@ def connect(scope, client_name):
         raise NightlyError("Resposta de emparelhamento inválida.")
     print("Confira este código na página do Nightly: " + browser_code[:8], flush=True)
     print("Autorize no navegador usando sua conta institucional. Não envie o código a terceiros.", flush=True)
-    if not webbrowser.open(verification):
-        print("Abra no navegador: " + verification, flush=True)
+    print("Se a janela não aparecer, abra este link no navegador já logado (não compartilhe): " + verification, flush=True)
+    try:
+        webbrowser.open(verification)
+    except webbrowser.Error:
+        pass  # The user can open the displayed link manually.
     deadline = time.monotonic() + 300
     interval = 3
     while time.monotonic() < deadline:
@@ -234,7 +237,7 @@ def main():
     parser = argparse.ArgumentParser(description="Cliente local MCP Nightly")
     sub = parser.add_subparsers(dest="command", required=True)
     login = sub.add_parser("connect", help="Autorizar pelo navegador")
-    login.add_argument("--scope", choices=("read", "propose"), default="read")
+    login.add_argument("--scope", choices=("read", "propose", "cluster_read", "cluster_propose"), default="read")
     login.add_argument("--client-name", default="Nightly Local AI")
     sub.add_parser("status", help="Validar catálogo sem expor o token")
     sub.add_parser("serve", help="Transporte MCP stdio")

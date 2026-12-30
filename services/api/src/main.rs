@@ -240,6 +240,7 @@ async fn main() -> Result<()> {
         .route("/api/v1/mcp/oauth/connections", get(mcp_oauth::connections))
         .route("/api/v1/mcp/oauth/connections/{id}", axum::routing::delete(mcp_oauth::revoke_connection))
         .route("/api/v1/mcp/pair/start", post(mcp_pair::start))
+        .route("/api/v1/mcp/pair/status", get(mcp_pair::status))
         .route("/api/v1/mcp/pair/poll", post(mcp_pair::poll))
         .route("/api/v1/mcp/pair/authorize", get(mcp_pair::authorize).post(mcp_pair::approve))
         .route("/api/v1/mcp/pair/connections", get(mcp_pair::connections).post(mcp_pair::revoke))

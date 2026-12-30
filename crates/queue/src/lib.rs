@@ -211,8 +211,27 @@ async fn process_job(job: PlatformJob, deps: Data<WorkerDependencies>) -> Result
     let tenant_id = job.tenant_id();
 
     if let Err(err) = execute_job(&job, &deps).await {
-        let msg = err.to_string();
-        if matches!(job, PlatformJob::ExecuteApprovedAction { .. })
+        let external = match &job {
+            PlatformJob::ExecuteApprovedAction { approval_id, .. } => {
+                get_approval(&deps.pool, tenant_id, *approval_id)
+                    .await?
+                    .is_some_and(|a| {
+                        nightly_infrastructure::db::external_guests::is_external_action(
+                            &a.action_name,
+                        )
+                    })
+            }
+            _ => false,
+        };
+        let msg = if external {
+            format!(
+                "{err}. Confira o estado no Proxmox antes de criar outra proposta externa; nenhuma repetição automática."
+            )
+        } else {
+            err.to_string()
+        };
+        if !external
+            && matches!(job, PlatformJob::ExecuteApprovedAction { .. })
             && !execution_failure_is_confirmed_absent(&deps.pool, task_id, tenant_id).await?
         {
             let _ = mark_task_reconciliation_pending(&deps.pool, task_id, tenant_id, &msg).await;
@@ -244,6 +263,11 @@ async fn process_job(job: PlatformJob, deps: Data<WorkerDependencies>) -> Result
             },
         )
         .await;
+        if external {
+            // A lost response could mean the power request already took effect.
+            // Do not let Apalis automatically replay an external power action.
+            return Ok(());
+        }
         return Err(err.into());
     }
 
@@ -636,6 +660,11 @@ async fn execute_job(job: &PlatformJob, deps: &WorkerDependencies) -> Result<(),
         } => {
             let approval =
                 verify_human_approval_guard(&deps.pool, *tenant_id, *approval_id).await?;
+            if nightly_infrastructure::db::external_guests::is_external_action(
+                &approval.action_name,
+            ) {
+                return execute_external_power(deps, *task_id, &approval).await;
+            }
             let spec = spec_from_approval(&approval)?;
 
             let locked = lock_execution_target(
@@ -759,6 +788,152 @@ async fn execute_job(job: &PlatformJob, deps: &WorkerDependencies) -> Result<(),
             .await?;
         }
     }
+    Ok(())
+}
+
+/// External guests are not OpenTofu resources. This path cannot import, resize,
+/// delete, allocate or release any project resources or quota.
+async fn execute_external_power(
+    deps: &WorkerDependencies,
+    task_id: Uuid,
+    approval: &nightly_domain::ApprovalRecord,
+) -> Result<(), QueueError> {
+    use nightly_infrastructure::{
+        db::external_guests as external, proxmox_lifecycle::ExternalGuestTarget,
+    };
+    let tenant = approval.tenant_id;
+    let target: ExternalGuestTarget = serde_json::from_value(approval.normalized_params.clone())
+        .map_err(|_| QueueError::Unapproved("alvo externo inválido".into()))?;
+    target.validate()?;
+    if approval.project_id.is_some()
+        || approval.resource_id.is_some()
+        || approval.reservation_id.is_some()
+    {
+        return Err(QueueError::Unapproved(
+            "aprovação externa vinculada a projeto/recurso".into(),
+        ));
+    }
+    let mut guard = external::lock_external(&deps.pool, target.vmid).await?;
+    let task = nightly_infrastructure::db::tasks::get_task(&deps.pool, tenant, task_id)
+        .await?
+        .ok_or_else(|| QueueError::Unapproved("tarefa externa indisponível".into()))?;
+    if task.status == "succeeded" {
+        return Ok(());
+    }
+    if task.project_id.is_some()
+        || task.task_type != "execute_approved_action"
+        || task.requested_by != approval.decided_by
+        || task.payload["approval_id"].as_str() != Some(approval.id.to_string().as_str())
+        || task.payload["action_name"].as_str() != Some(approval.action_name.as_str())
+        || !matches!(task.status.as_str(), "queued" | "running" | "failed")
+    {
+        return Err(QueueError::Unapproved("tarefa externa divergente".into()));
+    }
+    let (action, desired) = match approval.action_name.as_str() {
+        external::START => ("start", "running"),
+        external::SHUTDOWN => ("shutdown", "stopped"),
+        external::RESTART => ("restart", "running"),
+        _ => return Err(QueueError::Unapproved("ação externa desconhecida".into())),
+    };
+    let prior = task.result.as_ref();
+    let existing =
+        prior.and_then(|r| Some((r["endpoint"].as_str()?, r["in_flight_upid"].as_str()?)));
+    if let Some((endpoint, upid)) = existing {
+        // Only observe an already-dispatched Proxmox task; never resubmit it.
+        if !deps
+            .proxmox_provision
+            .config()
+            .urls
+            .iter()
+            .any(|u| u.as_str() == endpoint)
+        {
+            return Err(QueueError::Unapproved(
+                "endpoint de checkpoint externo inválido".into(),
+            ));
+        }
+        deps.proxmox_provision
+            .wait_for_upid_at(endpoint, &target.node, upid, Duration::from_secs(120))
+            .await?;
+    } else {
+        if task.started_at.is_some() || task.attempts > 0 {
+            return Err(QueueError::Unapproved(
+                "execução anterior incerta; confira o Proxmox antes de repropor".into(),
+            ));
+        }
+        let requester = approval
+            .requested_by_actor
+            .strip_prefix("mcp:")
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .ok_or_else(|| QueueError::Unapproved("solicitante externo inválido".into()))?;
+        let decider = approval
+            .decided_by
+            .ok_or_else(|| QueueError::Unapproved("aprovação humana ausente".into()))?;
+        if approval.expires_at <= chrono::Utc::now()
+            || !external::active_nite_admin(&deps.pool, tenant, requester).await?
+            || !external::active_nite_admin(&deps.pool, tenant, decider).await?
+        {
+            return Err(QueueError::Unapproved(
+                "aprovação expirada ou administrador não autorizado".into(),
+            ));
+        }
+        external::require_unmanaged(&mut guard, target.vmid).await?;
+        mark_task_running(
+            &deps.pool,
+            task_id,
+            tenant,
+            20,
+            "Verificando identidade do guest externo aprovado...",
+        )
+        .await?;
+        let (base, upid) = deps
+            .proxmox_provision
+            .external_guest_power_action(&target, action)
+            .await?;
+        save_task_checkpoint(
+            &deps.pool,
+            task_id,
+            tenant,
+            &serde_json::json!({
+                "endpoint":base.as_str(),"in_flight_upid":upid,
+            }),
+        )
+        .await?;
+        deps.proxmox_provision
+            .wait_for_upid(&base, &target.node, &upid, Duration::from_secs(120))
+            .await?;
+    }
+    let result = serde_json::json!({"vmid":target.vmid,"node":target.node,"type":target.resource_type,
+        "name":target.name,"action":approval.action_name,"expected_state":desired,"external":true});
+    record_audit_event(
+        &deps.pool,
+        NewAuditEvent {
+            tenant_id: Some(tenant),
+            project_id: None,
+            resource_id: None,
+            task_id: Some(task_id),
+            approval_id: Some(approval.id),
+            actor_kind: "system",
+            actor_id: "nightly-worker",
+            action: &approval.action_name,
+            policy_decision: "approved_human_executed",
+            correlation_id: &approval.id.to_string(),
+            payload: result.clone(),
+            outcome: "succeeded",
+        },
+    )
+    .await?;
+    mark_task_succeeded(
+        &deps.pool,
+        task_id,
+        tenant,
+        &result,
+        "Operação externa aprovada concluída pelo Proxmox.",
+    )
+    .await?;
+    guard
+        .commit()
+        .await
+        .map_err(nightly_infrastructure::InfraError::from)?;
     Ok(())
 }
 
@@ -1690,7 +1865,15 @@ pub async fn reconcile_interrupted_executions(
         };
         if let Err(err) = execute_job(&job, deps).await {
             tracing::warn!(%err, %task_id, "Interrupted execution could not be reconciled yet");
-            if execution_failure_is_confirmed_absent(&deps.pool, task_id, tenant_id).await? {
+            let external = get_approval(&deps.pool, tenant_id, approval_id)
+                .await?
+                .is_some_and(|a| {
+                    nightly_infrastructure::db::external_guests::is_external_action(&a.action_name)
+                });
+            if external {
+                let _ = mark_task_failed(&deps.pool,task_id,tenant_id,
+                    &format!("{err}. Confira o estado no Proxmox antes de criar outra proposta externa; nenhuma repetição automática.")).await;
+            } else if execution_failure_is_confirmed_absent(&deps.pool, task_id, tenant_id).await? {
                 let _ = mark_task_failed(&deps.pool, task_id, tenant_id, &err.to_string()).await;
             } else {
                 let _ = mark_task_reconciliation_pending(

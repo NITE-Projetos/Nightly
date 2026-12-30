@@ -172,12 +172,7 @@ export const api = {
     }),
   listTasks: () => request<TaskDto[]>("/api/v1/tasks"),
   getTask: (taskId: string) => request<TaskDto>(`/api/v1/tasks/${taskId}`),
-  mcpOAuthConnections: () => request<components["schemas"]["McpOAuthConnectionsDto"]>("/api/v1/mcp/oauth/connections"),
-  revokeMcpOAuth: (id: string) => request<void>(`/api/v1/mcp/oauth/connections/${id}`, { method: "DELETE" }),
-  mcpTokenStatus: () => request<components["schemas"]["McpTokenStatusDto"]>("/api/v1/mcp/token"),
-  issueMcpToken: () => request<components["schemas"]["McpTokenIssuedDto"]>("/api/v1/mcp/token", { method: "POST" }),
-  issueMcpProposalToken: () => request<components["schemas"]["McpTokenIssuedDto"]>("/api/v1/mcp/token/proposals", { method: "POST" }),
-  revokeMcpToken: () => request<void>("/api/v1/mcp/token", { method: "DELETE" }),
+  mcpPairStatus: () => request<{ enabled: boolean; cluster_access: boolean; proposals_enabled: boolean }>("/api/v1/mcp/pair/status"),
   listAiProviders: () => request<AiProviderStatusDto[]>("/api/v1/ai/providers"),
   listAiConversations: () => request<AiConversationDto[]>("/api/v1/ai/conversations"),
   aiChat: (body: AiChatRequest) =>

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use nightly_observability::redact_secrets;
 use reqwest::{Certificate, Client, header};
 use secrecy::{ExposeSecret, SecretString};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::error::InfraError;
@@ -82,6 +82,131 @@ pub enum GuestInspection {
     Absent,
     ManagedMatch(RemoteGuestState),
     ForeignGuest,
+}
+
+/// Only the minimum identity needed for a human-reviewed external power operation.
+/// Never return the full guest config to MCP or store its secrets.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalGuestTarget {
+    pub vmid: i32,
+    pub node: String,
+    pub resource_type: String,
+    pub name: String,
+    pub digest: String,
+}
+
+impl ExternalGuestTarget {
+    pub fn config_path(node: &str, kind: &str, vmid: i32) -> Result<String, InfraError> {
+        if vmid < 100
+            || node.is_empty()
+            || node.len() > 64
+            || !node.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            || !matches!(kind, "vm" | "lxc")
+        {
+            return Err(
+                nightly_domain::DomainError::Validation("alvo Proxmox inválido".into()).into(),
+            );
+        }
+        let pve_kind = if kind == "vm" { "qemu" } else { "lxc" };
+        Ok(format!("/api2/json/nodes/{node}/{pve_kind}/{vmid}/config"))
+    }
+
+    pub fn validate(&self) -> Result<(), InfraError> {
+        Self::config_path(&self.node, &self.resource_type, self.vmid)?;
+        if self.name.is_empty()
+            || self.digest.len() != 40
+            || !self.digest.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(nightly_domain::DomainError::Conflict(
+                "identidade externa indisponível".into(),
+            )
+            .into());
+        }
+        Ok(())
+    }
+
+    pub fn from_config(
+        node: &str,
+        kind: &str,
+        vmid: i32,
+        expected_name: &str,
+        config: &serde_json::Value,
+    ) -> Result<Self, InfraError> {
+        let name_field = if kind == "lxc" { "hostname" } else { "name" };
+        if config[name_field].as_str() != Some(expected_name)
+            || config
+                .get("template")
+                .is_some_and(|v| v != 0 && v != false && v != "0")
+            || config
+                .get("lock")
+                .is_some_and(|v| !v.is_null() && v.as_str() != Some(""))
+            || config["description"]
+                .as_str()
+                .is_some_and(|v| v.contains("Nightly managed (resource_id="))
+        {
+            return Err(nightly_domain::DomainError::Conflict(
+                "alvo alterado, bloqueado, template ou gerenciado".into(),
+            )
+            .into());
+        }
+        let result = Self {
+            vmid,
+            node: node.into(),
+            resource_type: kind.into(),
+            name: expected_name.into(),
+            digest: config["digest"].as_str().unwrap_or_default().into(),
+        };
+        result.validate()?;
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod external_target_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn external_identity_is_strict_and_does_not_store_raw_config() {
+        let config = json!({"name":"lab","digest":"a".repeat(40),"cipassword":"ignored"});
+        let target = ExternalGuestTarget::from_config("node-1", "vm", 200, "lab", &config).unwrap();
+        assert_eq!(
+            ExternalGuestTarget::config_path("node-1", "vm", 200).unwrap(),
+            "/api2/json/nodes/node-1/qemu/200/config"
+        );
+        assert!(
+            !serde_json::to_string(&target)
+                .unwrap()
+                .contains("cipassword")
+        );
+        assert!(ExternalGuestTarget::from_config("node-1", "vm", 200, "wrong", &config).is_err());
+        assert!(ExternalGuestTarget::config_path("../node", "vm", 200).is_err());
+        assert!(ExternalGuestTarget::config_path("node", "../../config", 200).is_err());
+        for (key, value) in [
+            ("template", json!(1)),
+            ("lock", json!("backup")),
+            ("description", json!("Nightly managed (resource_id=old)")),
+            ("digest", json!("")),
+        ] {
+            let mut altered = config.clone();
+            altered[key] = value;
+            assert!(
+                ExternalGuestTarget::from_config("node-1", "vm", 200, "lab", &altered).is_err(),
+                "{key}"
+            );
+        }
+        assert!(
+            ExternalGuestTarget::from_config(
+                "node-1",
+                "lxc",
+                201,
+                "lab",
+                &json!({"hostname":"lab","digest":"b".repeat(40)})
+            )
+            .is_ok()
+        );
+    }
 }
 
 fn parse_pve_disk_gib(spec: &str) -> Option<i64> {
@@ -431,6 +556,65 @@ impl ProxmoxProvisionClient {
         vmid: i32,
         action: &str,
     ) -> Result<(Url, String), InfraError> {
+        let base = self.first_reachable_endpoint().await?;
+        self.guest_power_action_at(base, node, resource_type, vmid, action)
+            .await
+    }
+
+    /// Re-read the config with the write client immediately before dispatch, on
+    /// the same configured endpoint. A changed/reused/migrated VMID fails closed.
+    pub async fn external_guest_power_action(
+        &self,
+        target: &ExternalGuestTarget,
+        action: &str,
+    ) -> Result<(Url, String), InfraError> {
+        target.validate()?;
+        let base = self.first_reachable_endpoint().await?;
+        let path =
+            ExternalGuestTarget::config_path(&target.node, &target.resource_type, target.vmid)?;
+        let data: PveData<serde_json::Value> = self
+            .http
+            .get(
+                base.join(&path)
+                    .map_err(|e| InfraError::Config(e.to_string()))?,
+            )
+            .header(header::AUTHORIZATION, self.auth_header()?)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let current = ExternalGuestTarget::from_config(
+            &target.node,
+            &target.resource_type,
+            target.vmid,
+            &target.name,
+            &data.data,
+        )?;
+        if current.digest != target.digest {
+            return Err(nightly_domain::DomainError::Conflict(
+                "configuração mudou após a proposta; solicite nova aprovação".into(),
+            )
+            .into());
+        }
+        self.guest_power_action_at(
+            base,
+            &target.node,
+            &target.resource_type,
+            target.vmid,
+            action,
+        )
+        .await
+    }
+
+    async fn guest_power_action_at(
+        &self,
+        base: Url,
+        node: &str,
+        resource_type: &str,
+        vmid: i32,
+        action: &str,
+    ) -> Result<(Url, String), InfraError> {
         let pve_kind = match resource_type {
             "vm" | "qemu" => "qemu",
             "lxc" => "lxc",
@@ -452,7 +636,6 @@ impl ProxmoxProvisionClient {
         };
 
         let auth = self.auth_header()?;
-        let base = self.first_reachable_endpoint().await?;
         let path = format!("/api2/json/nodes/{node}/{pve_kind}/{vmid}/status/{pve_action}");
         let target = base
             .join(&path)

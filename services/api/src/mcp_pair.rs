@@ -48,6 +48,15 @@ fn reply(value: Value) -> Response {
     safe(Json(value).into_response())
 }
 
+pub async fn status(State(state): State<AppState>, jar: CookieJar) -> Result<Response, ApiError> {
+    let auth = require_auth(&state, &jar).await?;
+    Ok(reply(json!({
+        "enabled":state.config.mcp_pairing_enabled,
+        "cluster_access":db::can_access_cluster(&auth),
+        "proposals_enabled":state.config.mcp_proposals_enabled
+    })))
+}
+
 fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -90,11 +99,14 @@ pub async fn start(
         || !client
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b" ._-()".contains(&b))
-        || !matches!(req.scope.as_str(), "read" | "propose")
+        || !matches!(
+            req.scope.as_str(),
+            "read" | "propose" | "cluster_read" | "cluster_propose"
+        )
     {
         return Err(DomainError::Validation("cliente ou escopo invalido".into()).into());
     }
-    if req.scope == "propose" && !state.config.mcp_proposals_enabled {
+    if db::proposal_scope(&req.scope) && !state.config.mcp_proposals_enabled {
         return Err(DomainError::Forbidden("propostas MCP desabilitadas".into()).into());
     }
     let pair = db::start(&state.pool, client, &req.scope).await?;
@@ -146,16 +158,26 @@ pub async fn authorize(
             "<p>O código expirou ou já foi utilizado. Inicie outra conexão no cliente.</p>".into(),
         ));
     };
-    if info.scope == "propose" && !state.config.mcp_proposals_enabled {
+    if db::proposal_scope(&info.scope) && !state.config.mcp_proposals_enabled {
         return Ok(page(
             "Propostas desabilitadas",
             "<p>Inicie uma conexão somente leitura.</p>".into(),
         ));
     }
-    let scope = if info.scope == "propose" {
-        "Leitura e propostas de alterações; execução exige aprovação no portal."
-    } else {
-        "Somente leitura dos seus projetos e cotas."
+    if db::cluster_scope(&info.scope) && !db::can_access_cluster(&auth) {
+        return Err(DomainError::Forbidden("acesso global exige administrador NITE".into()).into());
+    }
+    let scope = match info.scope.as_str() {
+        "cluster_propose" => {
+            "ADMINISTRATIVO: inventário de todo o datacenter, incluindo recursos sem projeto, e propostas de operações. Execução exige aprovação humana no portal."
+        }
+        "cluster_read" => {
+            "ADMINISTRATIVO: somente leitura do datacenter inteiro, incluindo recursos sem projeto e projetos do NITE."
+        }
+        "propose" => {
+            "Leitura e propostas de alterações nos seus projetos; execução exige aprovação no portal."
+        }
+        _ => "Somente leitura dos seus projetos e cotas.",
     };
     Ok(page(
         "Autorizar IA externa",
@@ -266,7 +288,7 @@ pub async fn connections(
             <form method="post" action="/api/v1/mcp/pair/connections"><input type="hidden" name="id" value="{}"><input type="hidden" name="csrf" value="{}"><button type="submit">Revogar</button></form></li>"#,
             escape(&g.client_name),escape(&g.scope),escape(&g.expires_at.to_rfc3339()),g.id,escape(&auth.csrf_token)));
     }
-    body.push_str("</ul><p><a href=\"/ai\">Voltar à IA Operacional</a></p>");
+    body.push_str("</ul><p><a href=\"/ai\">Voltar à IA</a></p>");
     Ok(page("Conexões de IA", body))
 }
 
