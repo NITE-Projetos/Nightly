@@ -1,5 +1,6 @@
 mod mcp;
 mod mcp_oauth;
+mod mcp_pair;
 mod mcp_proposals;
 mod mcp_public;
 mod oidc;
@@ -238,6 +239,12 @@ async fn main() -> Result<()> {
         .route("/api/v1/mcp/oauth/revoke", post(mcp_oauth::revoke))
         .route("/api/v1/mcp/oauth/connections", get(mcp_oauth::connections))
         .route("/api/v1/mcp/oauth/connections/{id}", axum::routing::delete(mcp_oauth::revoke_connection))
+        .route("/api/v1/mcp/pair/start", post(mcp_pair::start))
+        .route("/api/v1/mcp/pair/poll", post(mcp_pair::poll))
+        .route("/api/v1/mcp/pair/authorize", get(mcp_pair::authorize).post(mcp_pair::approve))
+        .route("/api/v1/mcp/pair/connections", get(mcp_pair::connections).post(mcp_pair::revoke))
+        .route("/api/v1/mcp/pair/guide", get(mcp_pair::guide))
+        .route("/api/v1/mcp/pair/client.py", get(mcp_pair::client))
 
         .route(
             "/mcp",

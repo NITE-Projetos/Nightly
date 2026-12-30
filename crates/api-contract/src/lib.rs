@@ -729,6 +729,7 @@ pub struct McpTokenStatusDto {
     pub expires_at: Option<DateTime<Utc>>,
     pub scope: Option<String>,
     pub proposals_enabled: bool,
+    pub pairing_enabled: bool,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]

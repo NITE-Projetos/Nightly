@@ -1475,6 +1475,173 @@ async fn mcp_token_is_hashed_downscoped_rotated_revoked_and_expires() {
 }
 
 #[tokio::test]
+async fn mcp_pairing_requires_browser_approval_is_one_time_and_isolated() {
+    use nightly_domain::Role;
+    use nightly_infrastructure::db::{
+        auth::{create_session, hash_session_token, resolve_session, set_tenant_user_status},
+        mcp, mcp_pair as pair,
+        projects::ProjectScope,
+    };
+    let pool = setup_test_pool().await;
+    let tenant = create_test_tenant(&pool, "mcp-pair").await;
+    let mut accounts = Vec::new();
+    for role in ["admin", "user"] {
+        let email = format!("pair-{}@unijorge.com.br", Uuid::new_v4());
+        let user:Uuid=sqlx::query_scalar("INSERT INTO users (issuer,subject,email,display_name) VALUES ('test',$1,$1,$1) RETURNING id")
+            .bind(email).fetch_one(&pool).await.unwrap();
+        sqlx::query("INSERT INTO tenant_memberships (tenant_id,user_id,role) VALUES ($1,$2,$3)")
+            .bind(tenant)
+            .bind(user)
+            .bind(role)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let session = create_session(&pool, user, tenant, 1, None, None)
+            .await
+            .unwrap();
+        accounts.push(
+            resolve_session(&pool, &session.raw_token, false)
+                .await
+                .unwrap()
+                .unwrap(),
+        );
+    }
+    let a = &accounts[0];
+    let b = &accounts[1];
+    let pa = create_project(&pool, tenant, "pair-a", "A", "", Some(a.user_id))
+        .await
+        .unwrap();
+    let pb = create_project(&pool, tenant, "pair-b", "B", "", Some(b.user_id))
+        .await
+        .unwrap();
+    let (manual, _) = mcp::issue(&pool, a).await.unwrap();
+    let request = pair::start(&pool, "Test AI", "read").await.unwrap();
+    assert_ne!(request.browser_code, request.device_code);
+    assert!(matches!(
+        pair::poll(&pool, &request.browser_code, false, true)
+            .await
+            .unwrap(),
+        pair::Poll::Expired
+    ));
+    assert!(matches!(
+        pair::poll(&pool, &request.device_code, false, true)
+            .await
+            .unwrap(),
+        pair::Poll::Pending
+    ));
+    assert!(matches!(
+        pair::poll(&pool, &request.device_code, false, true)
+            .await
+            .unwrap(),
+        pair::Poll::SlowDown
+    ));
+    assert!(
+        pair::approve(&pool, &request.browser_code, a, true)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !pair::approve(&pool, &request.browser_code, b, true)
+            .await
+            .unwrap()
+    );
+    sqlx::query("UPDATE mcp_pair_requests SET last_polled_at=NULL WHERE device_hash=$1")
+        .bind(hash_session_token(&request.device_code))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let pair::Poll::Issued { token, scope, .. } =
+        pair::poll(&pool, &request.device_code, false, true)
+            .await
+            .unwrap()
+    else {
+        panic!("credential not issued")
+    };
+    assert_eq!(scope, "read");
+    assert!(matches!(
+        pair::poll(&pool, &request.device_code, false, true)
+            .await
+            .unwrap(),
+        pair::Poll::Expired
+    ));
+    let (auth, propose) = pair::resolve(&pool, &token, false).await.unwrap().unwrap();
+    assert!(!propose);
+    assert_eq!(auth.role, Role::User);
+    assert_eq!(auth.user_id, a.user_id);
+    let scope = ProjectScope::load(&pool, &auth).await.unwrap();
+    assert!(scope.allows(Some(pa.id)));
+    assert!(!scope.allows(Some(pb.id)));
+    let grants = pair::list(&pool, a).await.unwrap();
+    assert_eq!(grants.len(), 1);
+    assert!(pair::list(&pool, b).await.unwrap().is_empty());
+    let stored: String = sqlx::query_scalar("SELECT token_hash FROM mcp_pair_grants WHERE id=$1")
+        .bind(grants[0].id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, hash_session_token(&token));
+    assert!(!pair::revoke(&pool, b, grants[0].id).await.unwrap());
+    assert!(pair::revoke(&pool, a, grants[0].id).await.unwrap());
+    assert!(pair::resolve(&pool, &token, false).await.unwrap().is_none());
+    assert!(mcp::resolve(&pool, &manual, false).await.unwrap().is_some());
+
+    let proposal = pair::start(&pool, "Test AI write", "propose")
+        .await
+        .unwrap();
+    assert!(
+        !pair::approve(&pool, &proposal.browser_code, b, false)
+            .await
+            .unwrap()
+    );
+    assert!(
+        pair::approve(&pool, &proposal.browser_code, b, true)
+            .await
+            .unwrap()
+    );
+    let pair::Poll::Issued { token, .. } = pair::poll(&pool, &proposal.device_code, false, true)
+        .await
+        .unwrap()
+    else {
+        panic!("proposal token not issued")
+    };
+    assert!(
+        pair::resolve(&pool, &token, false)
+            .await
+            .unwrap()
+            .unwrap()
+            .1
+    );
+    set_tenant_user_status(&pool, tenant, b.user_id, false, "", a.user_id)
+        .await
+        .unwrap();
+    assert!(pair::resolve(&pool, &token, false).await.unwrap().is_none());
+    set_tenant_user_status(&pool, tenant, b.user_id, true, "", a.user_id)
+        .await
+        .unwrap();
+    assert!(pair::resolve(&pool, &token, false).await.unwrap().is_none());
+
+    let expired = pair::start(&pool, "Expired", "read").await.unwrap();
+    sqlx::query(
+        "UPDATE mcp_pair_requests SET expires_at=NOW()-interval '1 second' WHERE device_hash=$1",
+    )
+    .bind(hash_session_token(&expired.device_code))
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(
+        !pair::approve(&pool, &expired.browser_code, a, true)
+            .await
+            .unwrap()
+    );
+    assert!(matches!(
+        pair::poll(&pool, &expired.device_code, false, true)
+            .await
+            .unwrap(),
+        pair::Poll::Expired
+    ));
+}
+
+#[tokio::test]
 async fn mcp_oauth_codes_and_grants_are_bound_rotated_and_revocable() {
     use nightly_domain::Role;
     use nightly_infrastructure::db::{auth::hash_session_token, mcp_oauth as oauth};

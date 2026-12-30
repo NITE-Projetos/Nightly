@@ -131,7 +131,7 @@ fn build_session_cookie(state: &AppState, raw_token: String) -> Cookie<'static> 
         .http_only(true)
         .same_site(SameSite::Lax)
         .build();
-    if state.config.is_production() {
+    if state.config.is_production() || state.config.frontend_origin.starts_with("https://") {
         cookie.set_secure(true);
     }
     cookie

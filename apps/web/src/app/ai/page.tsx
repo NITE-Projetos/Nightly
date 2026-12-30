@@ -59,6 +59,14 @@ function McpConnection() {
             <code className="text-xs">/mcp</code>
             <button type="button" className="nite-btn-primary flex items-center gap-1 px-2 py-1 text-xs" onClick={() => copy(window.location.origin + "/mcp")}><Copy className="h-3 w-3" /> Copiar URL</button>
           </div>
+          {status.data.pairing_enabled && <div className="space-y-2 rounded border border-[var(--nite-border-subtle)] p-3">
+            <h3 className="text-sm font-medium">Conexão guiada para IA local</h3>
+            <p className="text-xs text-[var(--nite-text-muted)]">Entregue o guia à sua IA. Ela configura o MCP local e abre o Nightly para você autorizar com a sessão já existente, sem copiar tokens.</p>
+            <div className="flex flex-wrap gap-2">
+              <a className="nite-btn-primary px-3 py-1.5 text-xs" href="/api/v1/mcp/pair/guide" download>Baixar guia Markdown</a>
+              <a className="rounded border border-[var(--nite-border-subtle)] px-3 py-1.5 text-xs" href="/api/v1/mcp/pair/connections">Gerenciar conexões pareadas</a>
+            </div>
+          </div>}
           {oauth.data?.enabled && <div className="space-y-2 rounded border border-[var(--nite-border-subtle)] p-3">
             <h3 className="text-sm font-medium">ChatGPT — conexão OAuth</h3>
             <p className="text-xs text-[var(--nite-text-muted)]">Conecte o endereço MCP no ChatGPT e entre com sua conta Microsoft. Não é necessário gerar token manual.</p>

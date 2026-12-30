@@ -470,6 +470,10 @@ pub async fn set_tenant_user_status(
             .bind(user_id)
             .execute(&mut *tx)
             .await?;
+        sqlx::query("DELETE FROM mcp_pair_grants WHERE user_id=$1")
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("DELETE FROM mcp_oauth_flows WHERE user_id=$1")
             .bind(user_id)
             .execute(&mut *tx)

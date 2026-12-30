@@ -52,7 +52,7 @@ pub async fn token_status(
         None
     };
     Ok(no_store(
-        json!({"enabled":state.config.mcp_enabled,"expires_at":expires_at,"scope":scope,"proposals_enabled":state.config.mcp_proposals_enabled}),
+        json!({"enabled":state.config.mcp_enabled,"expires_at":expires_at,"scope":scope,"proposals_enabled":state.config.mcp_proposals_enabled,"pairing_enabled":state.config.mcp_pairing_enabled}),
     ))
 }
 #[utoipa::path(post, path="/api/v1/mcp/token", responses((status=200, body=nightly_api_contract::McpTokenIssuedDto), (status=401), (status=403), (status=404)))]
@@ -137,7 +137,18 @@ async fn authenticate(
     let Some(token) = token.filter(|_| values.next().is_none()) else {
         return Err(unauthorized(state));
     };
-    let resolved = if token.starts_with("nite_oat_") {
+    let resolved = if token.starts_with(nightly_infrastructure::db::mcp_pair::PREFIX) {
+        if state.config.mcp_pairing_enabled {
+            nightly_infrastructure::db::mcp_pair::resolve(
+                &state.pool,
+                token,
+                state.config.is_dev_login_enabled(),
+            )
+            .await
+        } else {
+            Ok(None)
+        }
+    } else if token.starts_with("nite_oat_") {
         match &state.config.mcp_oauth {
             Some(cfg) => nightly_infrastructure::db::mcp_oauth::resolve(
                 &state.pool,
@@ -373,6 +384,13 @@ pub async fn handle(State(state): State<AppState>, headers: HeaderMap, body: Byt
         "tools/list" => {
             let mut catalog = tools_for(proposals);
             if state.config.mcp_oauth.is_some()
+                && !headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.split_once(' '))
+                    .is_some_and(|(_, token)| {
+                        token.starts_with(nightly_infrastructure::db::mcp_pair::PREFIX)
+                    })
                 && let Some(items) = catalog.as_array_mut()
             {
                 for tool in items {

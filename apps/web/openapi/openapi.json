@@ -2133,7 +2133,8 @@
         "type": "object",
         "required": [
           "enabled",
-          "proposals_enabled"
+          "proposals_enabled",
+          "pairing_enabled"
         ],
         "properties": {
           "enabled": {
@@ -2145,6 +2146,9 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "pairing_enabled": {
+            "type": "boolean"
           },
           "proposals_enabled": {
             "type": "boolean"

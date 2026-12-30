@@ -844,6 +844,7 @@ export interface components {
             enabled: boolean;
             /** Format: date-time */
             expires_at?: string | null;
+            pairing_enabled: boolean;
             proposals_enabled: boolean;
             scope?: string | null;
         };

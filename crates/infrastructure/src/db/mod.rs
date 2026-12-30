@@ -4,6 +4,7 @@ pub mod audit;
 pub mod auth;
 pub mod mcp;
 pub mod mcp_oauth;
+pub mod mcp_pair;
 pub mod projects;
 pub mod quotas;
 pub mod resources;
