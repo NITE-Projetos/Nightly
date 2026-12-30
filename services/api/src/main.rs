@@ -1,6 +1,7 @@
 mod mcp;
 mod mcp_oauth;
 mod mcp_proposals;
+mod mcp_public;
 mod oidc;
 mod routes;
 
@@ -241,6 +242,10 @@ async fn main() -> Result<()> {
         .route(
             "/mcp",
             post(mcp::handle).get(mcp::no_stream).delete(mcp::no_stream),
+        )
+        .route(
+            "/mcp/public",
+            post(mcp_public::handle).get(mcp_public::no_stream).delete(mcp_public::no_stream),
         )
         .route("/api/v1/mcp/token/proposals", post(mcp::issue_proposal_token))
         .route(

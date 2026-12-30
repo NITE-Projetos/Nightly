@@ -21,8 +21,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-const VERSION: &str = "2025-11-25";
-const VERSIONS: &[&str] = &[VERSION, "2025-06-18", "2025-03-26"];
+pub(crate) const VERSION: &str = "2025-11-25";
+pub(crate) const VERSIONS: &[&str] = &[VERSION, "2025-06-18", "2025-03-26"];
 const MAX_ROWS: usize = 100;
 
 fn enabled(state: &AppState) -> Result<(), ApiError> {
@@ -94,13 +94,13 @@ pub async fn revoke_token(
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn rpc(id: Value, result: Value) -> Response {
+pub(crate) fn rpc(id: Value, result: Value) -> Response {
     no_store(json!({"jsonrpc":"2.0","id":id,"result":result}))
 }
-fn error(id: Value, code: i32, message: &str) -> Response {
+pub(crate) fn error(id: Value, code: i32, message: &str) -> Response {
     no_store(json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}}))
 }
-fn origin_allowed(headers: &HeaderMap, origin: &str) -> bool {
+pub(crate) fn origin_allowed(headers: &HeaderMap, origin: &str) -> bool {
     let mut origins = headers.get_all(header::ORIGIN).iter();
     match origins.next() {
         None => true,
@@ -233,7 +233,7 @@ fn tools() -> Value {
         )
     ])
 }
-fn tool(name: &str, description: &str, schema: Value) -> Value {
+pub(crate) fn tool(name: &str, description: &str, schema: Value) -> Value {
     json!({"name":name,"description":description,"inputSchema":schema,
         "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}})
 }
